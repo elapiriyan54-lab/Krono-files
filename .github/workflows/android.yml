@@ -61,16 +61,20 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk dist/KronoFiles.apk
 
       - name: Build Signed Release APK (optional, when Secrets are configured)
-        if: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
         env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "${KEYSTORE_PATH}"
-          gradle :app:assembleRelease --no-daemon
-          cp app/build/outputs/apk/release/app-release.apk dist/KronoFiles-release.apk
-          rm -f "${KEYSTORE_PATH}"
+          if [ -n "${KEYSTORE_BASE64}" ] && [ -n "${STORE_PASSWORD}" ] && [ -n "${KEY_PASSWORD}" ]; then
+            echo "${KEYSTORE_BASE64}" | base64 -d > "${KEYSTORE_PATH}"
+            gradle :app:assembleRelease --no-daemon
+            cp app/build/outputs/apk/release/app-release.apk dist/KronoFiles-release.apk
+            rm -f "${KEYSTORE_PATH}"
+          else
+            echo "Release signing secrets not configured; skipping release APK (Debug APK is ready)."
+          fi
 
       - name: Upload APK as Workflow Artifact
         uses: actions/upload-artifact@v4
