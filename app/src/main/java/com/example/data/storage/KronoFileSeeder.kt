@@ -49,7 +49,7 @@ object KronoFileSeeder {
       "Documents/KronoFiles_Architecture_Brief.pdf",
       "Documents/Field_Operations_Report.docx",
       "Documents/Storage_Audit_Sheet.xlsx",
-      "Documents/glass_preview.html",
+      "Documents/clay_preview.html",
       "Documents/theme.css",
       "Documents/controller.js",
       "Documents/Changelog.md",
@@ -150,7 +150,7 @@ object KronoFileSeeder {
         content =
           """
           1. Overview
-          KronoFiles is a 100% offline futuristic glassmorphism file manager.
+          KronoFiles is a 100% offline tactile Claymorphism file manager.
           
           2. Core Modules
           - Chronos Timeline: Date-grouped media and file stream.
@@ -185,18 +185,18 @@ object KronoFileSeeder {
       )
       xlsxFile.setLastModified(now - 12 * dayMs)
 
-      val htmlFile = File(documents, "glass_preview.html")
+      val htmlFile = File(documents, "clay_preview.html")
       htmlFile.writeText(
         """
         <!DOCTYPE html>
         <html lang="en">
         <head>
           <meta charset="UTF-8" />
-          <title>KronoFiles Glass Card</title>
+          <title>KronoFiles Clay Card</title>
           <link rel="stylesheet" href="theme.css" />
         </head>
         <body>
-          <section class="glass-panel">
+          <section class="clay-panel">
             <h1>KronoFiles Studio</h1>
             <p>100% Offline HTML / CSS / JS Workspace</p>
           </section>
@@ -211,12 +211,12 @@ object KronoFileSeeder {
       val cssFile = File(documents, "theme.css")
       cssFile.writeText(
         """
-        .glass-panel {
-          background: rgba(11, 14, 23, 0.72);
-          border: 1px solid rgba(0, 229, 255, 0.45);
-          border-radius: 20px;
-          backdrop-filter: blur(18px);
-          color: #F4F7FF;
+        .clay-panel {
+          background: linear-gradient(145deg, #FFFFFF, #F7F9FF, #E2E8F6);
+          border: 1px solid rgba(255, 255, 255, 0.9);
+          border-radius: 26px;
+          box-shadow: 8px 10px 24px rgba(173, 185, 212, 0.55), inset 4px 4px 10px rgba(255, 255, 255, 0.95);
+          color: #1E293B;
           padding: 24px;
         }
         """
@@ -256,7 +256,7 @@ object KronoFileSeeder {
         zos.putNextEntry(ZipEntry("readme.txt"))
         zos.write("KronoFiles Backup Bundle — Created Offline\n".toByteArray())
         zos.closeEntry()
-        zos.putNextEntry(ZipEntry("glass_preview.html"))
+        zos.putNextEntry(ZipEntry("clay_preview.html"))
         zos.write(htmlFile.readBytes())
         zos.closeEntry()
       }
@@ -428,108 +428,281 @@ object KronoFileSeeder {
     }
   }
 
+  internal data class EncodedSample(
+    val bytes: ByteArray,
+    val presentationTimeUs: Long,
+    val flags: Int,
+  )
+
   private fun generateSampleMp4(outputFile: File) {
     runCatching {
       val width = 320
       val height = 240
       val bitRate = 400_000
       val frameRate = 15
-      val durationFrames = 60 // 4 seconds
+      val durationFrames = 45 // 3 seconds
 
-      val format =
-        MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-          setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-          setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
-          setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
-          setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-        }
-
-      val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-      encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-      val inputSurface = encoder.createInputSurface()
-      encoder.start()
-
-      val muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-      var trackIndex = -1
-      var muxerStarted = false
-      val bufferInfo = MediaCodec.BufferInfo()
-
-      val paintCyan = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.CYAN; style = Paint.Style.STROKE; strokeWidth = 8f }
-      val paintAmber = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 158, 68); style = Paint.Style.STROKE; strokeWidth = 6f }
-      val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 20f; textAlign = Paint.Align.CENTER }
-
-      for (frame in 0 until durationFrames) {
-        val canvas = inputSurface.lockCanvas(null)
-        canvas.drawColor(Color.rgb(7, 9, 15))
-        val angle = frame * 6f
-        val r = 45f + 15f * sin(frame * 0.25).toFloat()
-        canvas.drawCircle(width / 2f, height / 2f, r, paintCyan)
-        canvas.save()
-        canvas.rotate(angle, width / 2f, height / 2f)
-        canvas.drawRect(width / 2f - 55f, height / 2f - 55f, width / 2f + 55f, height / 2f + 55f, paintAmber)
-        canvas.restore()
-        canvas.drawText("KRONOFILES STUDIO", width / 2f, height - 24f, textPaint)
-        inputSurface.unlockCanvasAndPost(canvas)
-
-        trackIndex =
-          drainEncoder(encoder, muxer, bufferInfo, false, trackIndex) { idx ->
-            muxer.start()
-            muxerStarted = true
-            idx
-          }
+      val (outputFormat, samples) = encodeVisualizerFrames(width, height, bitRate, frameRate, durationFrames)
+      if (outputFormat == null || samples.isEmpty()) {
+        return
       }
-
-      encoder.signalEndOfInputStream()
-      trackIndex =
-        drainEncoder(encoder, muxer, bufferInfo, true, trackIndex) { idx ->
-          muxer.start()
-          muxerStarted = true
-          idx
-        }
-
-      encoder.stop()
-      encoder.release()
-      inputSurface.release()
-      if (muxerStarted) {
-        muxer.stop()
-      }
-      muxer.release()
+      writeMuxedMp4Safely(outputFile, outputFormat, samples)
     }.onFailure {
-      // If hardware encoder is unavailable on a headless host, create a clean fallback byte file
-      if (!outputFile.exists()) {
-        outputFile.writeBytes(ByteArray(128 * 1024))
+      if (outputFile.exists() && outputFile.length() == 0L) {
+        runCatching { outputFile.delete() }
       }
     }
   }
 
-  private fun drainEncoder(
-    encoder: MediaCodec,
-    muxer: MediaMuxer,
-    bufferInfo: MediaCodec.BufferInfo,
-    endOfStream: Boolean,
-    currentTrackIndex: Int,
-    onFormatReady: (Int) -> Int,
-  ): Int {
-    var trackIndex = currentTrackIndex
-    while (true) {
-      val status = encoder.dequeueOutputBuffer(bufferInfo, 5000)
-      if (status == MediaCodec.INFO_TRY_AGAIN_LATER) {
-        if (!endOfStream) break
-      } else if (status == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-        if (trackIndex == -1) {
-          trackIndex = onFormatReady(muxer.addTrack(encoder.outputFormat))
+  private fun encodeVisualizerFrames(
+    width: Int,
+    height: Int,
+    bitRate: Int,
+    frameRate: Int,
+    durationFrames: Int,
+  ): Pair<MediaFormat?, List<EncodedSample>> {
+    val format =
+      MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+        setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+        setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
+        setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
+        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+      }
+
+    var encoder: MediaCodec? = null
+    val samples = mutableListOf<EncodedSample>()
+    var encodedFormat: MediaFormat? = null
+    var lastPtsUs = -1L
+
+    try {
+      encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+      encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+      encoder.start()
+
+      val bufferInfo = MediaCodec.BufferInfo()
+      val frameDurationUs = 1_000_000L / frameRate
+      var eosSent = false
+      var framesQueued = 0
+      var idleIterations = 0
+      var totalIterations = 0
+
+      while (totalIterations++ < 600 && idleIterations < 150) {
+        if (!eosSent) {
+          val inputIdx = encoder.dequeueInputBuffer(5_000L)
+          if (inputIdx >= 0) {
+            if (framesQueued < durationFrames) {
+              val ptsUs = framesQueued * frameDurationUs
+              val image = runCatching { encoder.getInputImage(inputIdx) }.getOrNull()
+              if (image != null) {
+                fillVisualizerYuvFrame(image, width, height, framesQueued)
+                val capacity = encoder.getInputBuffer(inputIdx)?.capacity() ?: (width * height * 3 / 2)
+                image.close()
+                encoder.queueInputBuffer(inputIdx, 0, capacity, ptsUs, 0)
+                framesQueued++
+              } else {
+                encoder.queueInputBuffer(inputIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                eosSent = true
+              }
+            } else {
+              val eosPts = framesQueued * frameDurationUs
+              encoder.queueInputBuffer(inputIdx, 0, 0, eosPts, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+              eosSent = true
+            }
+          }
         }
-      } else if (status >= 0) {
-        val encodedData = encoder.getOutputBuffer(status)
-        if (encodedData != null && (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && bufferInfo.size > 0 && trackIndex >= 0) {
-          encodedData.position(bufferInfo.offset)
-          encodedData.limit(bufferInfo.offset + bufferInfo.size)
-          muxer.writeSampleData(trackIndex, encodedData, bufferInfo)
+
+        val status = encoder.dequeueOutputBuffer(bufferInfo, 5_000L)
+        when {
+          status == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+            if (eosSent) idleIterations++ else idleIterations = 0
+          }
+          status == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+            encodedFormat = encoder.outputFormat
+            idleIterations = 0
+          }
+          status >= 0 -> {
+            idleIterations = 0
+            val outBuf = encoder.getOutputBuffer(status)
+            val isConfig = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+            if (outBuf != null && !isConfig && bufferInfo.size > 0) {
+              outBuf.position(bufferInfo.offset)
+              outBuf.limit(bufferInfo.offset + bufferInfo.size)
+              val copy = ByteArray(bufferInfo.size)
+              outBuf.get(copy)
+              val safePts = maxOf(bufferInfo.presentationTimeUs, lastPtsUs + 1L).coerceAtLeast(0L)
+              lastPtsUs = safePts
+              samples.add(
+                EncodedSample(
+                  bytes = copy,
+                  presentationTimeUs = safePts,
+                  flags = bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM.inv(),
+                )
+              )
+            }
+            val sawEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+            encoder.releaseOutputBuffer(status, false)
+            if (sawEos) break
+          }
         }
-        encoder.releaseOutputBuffer(status, false)
-        if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+      }
+    } finally {
+      encoder?.let { codec ->
+        runCatching { codec.stop() }
+        runCatching { codec.release() }
       }
     }
-    return trackIndex
+
+    return encodedFormat to samples
+  }
+
+  private fun fillVisualizerYuvFrame(
+    image: android.media.Image,
+    width: Int,
+    height: Int,
+    frameIdx: Int,
+  ) {
+    val planes = image.planes
+    if (planes.size < 3) return
+
+    val yPlane = planes[0]
+    val uPlane = planes[1]
+    val vPlane = planes[2]
+    val yBuf = yPlane.buffer
+    val uBuf = uPlane.buffer
+    val vBuf = vPlane.buffer
+
+    val yRowStride = yPlane.rowStride
+    val yPixelStride = yPlane.pixelStride
+    val uRowStride = uPlane.rowStride
+    val uPixelStride = uPlane.pixelStride
+    val vRowStride = vPlane.rowStride
+    val vPixelStride = vPlane.pixelStride
+
+    val cx = width / 2
+    val cy = height / 2
+    val pulseRadius = 38 + (16.0 * sin(frameIdx * 0.25)).toInt()
+    val minR2 = (pulseRadius - 4) * (pulseRadius - 4)
+    val maxR2 = (pulseRadius + 4) * (pulseRadius + 4)
+    val barHalfW = 14 + (frameIdx % 20)
+
+    for (row in 0 until height) {
+      val dy = row - cy
+      val dy2 = dy * dy
+      val yRowBase = row * yRowStride
+      val isCenterBarRow = row in (height - 32)..(height - 22)
+      for (col in 0 until width) {
+        val dx = col - cx
+        val r2 = dx * dx + dy2
+        val onRing = r2 in minR2..maxR2
+        val onBar = isCenterBarRow && kotlin.math.abs(dx) <= barHalfW * 3
+        val yVal =
+          when {
+            onRing -> 210
+            onBar -> 185
+            else -> 18
+          }
+        yBuf.put(yRowBase + col * yPixelStride, yVal.toByte())
+      }
+    }
+
+    val chromaW = width / 2
+    val chromaH = height / 2
+    for (row in 0 until chromaH) {
+      val dy = row * 2 - cy
+      val dy2 = dy * dy
+      val uRowBase = row * uRowStride
+      val vRowBase = row * vRowStride
+      val isCenterBarRow = (row * 2) in (height - 32)..(height - 22)
+      for (col in 0 until chromaW) {
+        val dx = col * 2 - cx
+        val r2 = dx * dx + dy2
+        val onRing = r2 in minR2..maxR2
+        val onBar = isCenterBarRow && kotlin.math.abs(dx) <= barHalfW * 3
+        val uVal: Int
+        val vVal: Int
+        when {
+          onRing -> {
+            // Cyan ring
+            uVal = 178
+            vVal = 72
+          }
+          onBar -> {
+            // Amber accent bar
+            uVal = 70
+            vVal = 188
+          }
+          else -> {
+            // Deep obsidian tint
+            uVal = 134
+            vVal = 124
+          }
+        }
+        uBuf.put(uRowBase + col * uPixelStride, uVal.toByte())
+        vBuf.put(vRowBase + col * vPixelStride, vVal.toByte())
+      }
+    }
+  }
+
+  internal fun writeMuxedMp4Safely(
+    outputFile: File,
+    trackFormat: MediaFormat,
+    samples: List<EncodedSample>,
+  ): Boolean {
+    if (samples.isEmpty()) return false
+    val validSamples = samples.filter { it.bytes.isNotEmpty() }
+    if (validSamples.isEmpty()) return false
+
+    val parent = outputFile.parentFile
+    parent?.mkdirs()
+    val tempFile = File(parent ?: outputFile.absoluteFile.parentFile, "${outputFile.name}.tmp")
+    if (tempFile.exists()) runCatching { tempFile.delete() }
+
+    var muxer: MediaMuxer? = null
+    var muxerStarted = false
+    var samplesWritten = 0
+    return try {
+      muxer = MediaMuxer(tempFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+      val trackIndex = muxer.addTrack(trackFormat)
+      if (trackIndex < 0) return false
+      muxer.start()
+      muxerStarted = true
+      val info = MediaCodec.BufferInfo()
+      for (sample in validSamples) {
+        info.set(0, sample.bytes.size, sample.presentationTimeUs.coerceAtLeast(0L), sample.flags)
+        muxer.writeSampleData(trackIndex, ByteBuffer.wrap(sample.bytes), info)
+        samplesWritten++
+      }
+      if (muxerStarted && samplesWritten > 0) {
+        muxer.stop()
+        muxerStarted = false
+      }
+      muxer.release()
+      muxer = null
+
+      if (samplesWritten > 0 && tempFile.exists() && tempFile.length() > 0L) {
+        if (outputFile.exists()) runCatching { outputFile.delete() }
+        tempFile.renameTo(outputFile) || runCatching {
+          tempFile.copyTo(outputFile, overwrite = true)
+          tempFile.delete()
+          true
+        }.getOrDefault(false)
+      } else {
+        runCatching { tempFile.delete() }
+        false
+      }
+    } catch (_: Throwable) {
+      runCatching { tempFile.delete() }
+      false
+    } finally {
+      muxer?.let { m ->
+        if (muxerStarted && samplesWritten > 0) {
+          runCatching { m.stop() }
+        }
+        runCatching { m.release() }
+      }
+      if (tempFile.exists()) {
+        runCatching { tempFile.delete() }
+      }
+    }
   }
 }

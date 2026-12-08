@@ -37,8 +37,6 @@ import com.example.ui.icons.rounded.Tune
 import com.example.ui.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -59,6 +57,7 @@ import com.example.data.local.NotificationEntity
 import com.example.data.local.NotificationPrefs
 import com.example.model.NotificationCategory
 import com.example.model.NotificationSeverity
+import com.example.ui.components.ClaySwitch
 import com.example.ui.components.GlassBubbleButton
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassChip
@@ -154,7 +153,7 @@ fun NotificationsScreen(
         contentDescription = "Alert Preferences",
         onClick = { showSettingsPanel = !showSettingsPanel },
         isActive = showSettingsPanel,
-        tint = if (showSettingsPanel) IceCyan else FrostedPearl,
+        tint = if (showSettingsPanel) androidx.compose.ui.graphics.Color.White else TextPrimary,
         accentStart = IceCyan,
         accentEnd = NeonViolet,
         modifier = Modifier.testTag("notifications_settings_toggle"),
@@ -174,9 +173,9 @@ fun NotificationsScreen(
     AnimatedVisibility(visible = showSettingsPanel) {
       GlassCard(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp).testTag("notifications_settings_panel"),
-        cornerRadius = 22.dp,
-        borderAccentStart = IceCyan.copy(alpha = 0.72f),
-        borderAccentEnd = WarmGold.copy(alpha = 0.52f),
+        cornerRadius = 26.dp,
+        borderAccentStart = IceCyan.copy(alpha = 0.58f),
+        borderAccentEnd = WarmGold.copy(alpha = 0.45f),
         fillAlphaTop = 0.24f,
         fillAlphaBottom = 0.12f,
       ) {
@@ -345,8 +344,8 @@ fun NotificationsScreen(
             }
           GlassCard(
             modifier = Modifier.fillMaxWidth(),
-            cornerRadius = 20.dp,
-            borderAccentStart = accent.copy(alpha = 0.72f),
+            cornerRadius = 24.dp,
+            borderAccentStart = accent.copy(alpha = 0.55f),
             borderAccentEnd = accent.copy(alpha = 0.2f),
           ) {
             Column(
@@ -447,19 +446,10 @@ private fun NotifPrefSwitchRow(
       Text(title, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
       Text(subtitle, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
     }
-    Switch(
+    ClaySwitch(
       checked = checked,
-      onCheckedChange = { newValue ->
-        playSound(KronoSoundCue.TOGGLE)
-        onCheckedChange(newValue)
-      },
-      colors =
-        SwitchDefaults.colors(
-          checkedThumbColor = FrostedPearl,
-          checkedTrackColor = LiquidEmerald.copy(alpha = 0.72f),
-          uncheckedThumbColor = TextSecondary,
-          uncheckedTrackColor = DeepSapphire.copy(alpha = 0.6f),
-        ),
+      onCheckedChange = onCheckedChange,
+      accentColor = LiquidEmerald,
     )
   }
 }

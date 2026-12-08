@@ -22,6 +22,7 @@ import com.example.ui.theme.NeonRed
 import com.example.ui.theme.NeonViolet
 import com.example.ui.theme.WarmAmber
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -68,6 +69,31 @@ object FormatUtils {
 
   fun formatDateShort(timestampMs: Long): String =
     SimpleDateFormat("MMM dd • HH:mm", Locale.US).format(Date(timestampMs))
+
+  fun startOfDayMs(timestampMs: Long): Long {
+    val cal = Calendar.getInstance()
+    cal.timeInMillis = timestampMs.coerceAtLeast(0L)
+    cal.set(Calendar.HOUR_OF_DAY, 0)
+    cal.set(Calendar.MINUTE, 0)
+    cal.set(Calendar.SECOND, 0)
+    cal.set(Calendar.MILLISECOND, 0)
+    return cal.timeInMillis
+  }
+
+  fun formatDateSectionLabel(timestampMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+    val safeTs = timestampMs.coerceAtLeast(0L)
+    val targetDay = startOfDayMs(safeTs)
+    val today = startOfDayMs(nowMs)
+    val cal = Calendar.getInstance()
+    cal.timeInMillis = today
+    cal.add(Calendar.DAY_OF_YEAR, -1)
+    val yesterday = cal.timeInMillis
+    return when (targetDay) {
+      today -> "Today"
+      yesterday -> "Yesterday"
+      else -> SimpleDateFormat("MMM d, yyyy", Locale.US).format(Date(safeTs))
+    }
+  }
 
   fun iconForKind(kind: FileKind): ImageVector =
     when (kind) {

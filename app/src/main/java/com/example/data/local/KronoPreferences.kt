@@ -6,6 +6,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.ChronoMoodMode
+import com.example.model.VaultAutoLockDelay
 import com.example.ui.theme.AppearancePrefs
 import com.example.ui.theme.KronoFontColorPreset
 import com.example.ui.theme.KronoFontStylePreset
@@ -52,6 +54,8 @@ class KronoPreferences(private val context: Context) {
     private val KEY_APPEARANCE_LETTER_SPACING = stringPreferencesKey("appearance_letter_spacing")
     private val KEY_APPEARANCE_OPTICAL_CRISPNESS = booleanPreferencesKey("appearance_optical_crispness")
     private val KEY_ACTION_SOUNDS_ENABLED = booleanPreferencesKey("action_sounds_enabled")
+    private val KEY_APPEARANCE_CHRONO_MOOD = stringPreferencesKey("appearance_chrono_mood")
+    private val KEY_VAULT_AUTO_LOCK_DELAY = stringPreferencesKey("vault_auto_lock_delay")
   }
 
   val userName: Flow<String> =
@@ -71,6 +75,9 @@ class KronoPreferences(private val context: Context) {
 
   val exitOnAuthFail: Flow<Boolean> =
     context.dataStore.data.map { prefs -> prefs[KEY_EXIT_ON_AUTH_FAIL] ?: true }
+
+  val vaultAutoLockDelay: Flow<VaultAutoLockDelay> =
+    context.dataStore.data.map { prefs -> VaultAutoLockDelay.fromKey(prefs[KEY_VAULT_AUTO_LOCK_DELAY]) }
 
   val seededVersion: Flow<String?> =
     context.dataStore.data.map { prefs -> prefs[KEY_SEEDED_VERSION] }
@@ -109,6 +116,7 @@ class KronoPreferences(private val context: Context) {
         letterSpacing = KronoLetterSpacing.fromKey(prefs[KEY_APPEARANCE_LETTER_SPACING]),
         opticalTextCrispness = prefs[KEY_APPEARANCE_OPTICAL_CRISPNESS] ?: true,
         actionSoundsEnabled = prefs[KEY_ACTION_SOUNDS_ENABLED] ?: true,
+        chronoMoodMode = ChronoMoodMode.fromKey(prefs[KEY_APPEARANCE_CHRONO_MOOD]),
       )
     }
 
@@ -130,6 +138,10 @@ class KronoPreferences(private val context: Context) {
 
   suspend fun setExitOnAuthFail(enabled: Boolean) {
     context.dataStore.edit { it[KEY_EXIT_ON_AUTH_FAIL] = enabled }
+  }
+
+  suspend fun setVaultAutoLockDelay(delay: VaultAutoLockDelay) {
+    context.dataStore.edit { it[KEY_VAULT_AUTO_LOCK_DELAY] = delay.key }
   }
 
   suspend fun setSeededVersion(version: String) {
@@ -209,6 +221,10 @@ class KronoPreferences(private val context: Context) {
     context.dataStore.edit { it[KEY_ACTION_SOUNDS_ENABLED] = enabled }
   }
 
+  suspend fun setChronoMoodMode(mode: ChronoMoodMode) {
+    context.dataStore.edit { it[KEY_APPEARANCE_CHRONO_MOOD] = mode.key }
+  }
+
   suspend fun resetAppearanceDefaults() {
     val d = AppearancePrefs()
     context.dataStore.edit { prefs ->
@@ -219,6 +235,7 @@ class KronoPreferences(private val context: Context) {
       prefs[KEY_APPEARANCE_LETTER_SPACING] = d.letterSpacing.key
       prefs[KEY_APPEARANCE_OPTICAL_CRISPNESS] = d.opticalTextCrispness
       prefs[KEY_ACTION_SOUNDS_ENABLED] = d.actionSoundsEnabled
+      prefs[KEY_APPEARANCE_CHRONO_MOOD] = d.chronoMoodMode.key
     }
   }
 }

@@ -60,6 +60,7 @@ import com.example.ui.components.LiquidGlassBadgePill
 import com.example.ui.components.LiquidGlassCheckboxOrb
 import com.example.ui.components.LiquidGlassFrostedButton
 import com.example.ui.components.LiquidGlassIconOrb
+import com.example.ui.theme.ActiveAccentCyan
 import com.example.ui.theme.FrostedPearl
 import com.example.ui.theme.IceCyan
 import com.example.ui.theme.LiquidEmerald
@@ -86,6 +87,7 @@ fun SmartCleanupScreen(
   onSelectSizeFilter: (CleanupSizeFilter) -> Unit,
   onToggleSelectPath: (String) -> Unit,
   onKeepCopy: (String, String) -> Unit,
+  onSelectAll: (Int) -> Unit = {},
   onDeselectAll: () -> Unit,
   onConfirmDeleteSelected: () -> Unit,
   modifier: Modifier = Modifier,
@@ -178,7 +180,7 @@ fun SmartCleanupScreen(
             Text(
               text = "${state.duplicateGroups.size} duplicate group(s) • ${state.largeFiles.size} large file(s)",
               style = MaterialTheme.typography.bodySmall,
-              color = NeonCyan,
+              color = ActiveAccentCyan,
             )
             Text(
               text = "No automatic deletion — files are removed only after your manual selection.",
@@ -207,7 +209,7 @@ fun SmartCleanupScreen(
           contentPadding = PaddingValues(horizontal = 16.dp),
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          items(CleanupSizeFilter.entries) { filter ->
+          items(CleanupSizeFilter.entries, key = { it.name }) { filter ->
             GlassChip(
               label = filter.label,
               selected = state.sizeFilter == filter,
@@ -237,8 +239,8 @@ fun SmartCleanupScreen(
               val keepPath = state.keptOverridePaths[group.hash] ?: group.keepFilePath
               GlassCard(
                 modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 20.dp,
-                borderAccentStart = WarmAmber.copy(alpha = 0.5f),
+                cornerRadius = 24.dp,
+                borderAccentStart = WarmAmber.copy(alpha = 0.45f),
                 borderAccentEnd = NeonViolet.copy(alpha = 0.35f),
               ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -250,7 +252,7 @@ fun SmartCleanupScreen(
                     Text(
                       text = "${group.files.size} Identical Copies • ${FormatUtils.formatBytes(group.fileSize)} each",
                       style = MaterialTheme.typography.titleSmall,
-                      color = WarmAmber,
+                      color = WarmGold,
                     )
                     Text(
                       text = "SHA-256",
@@ -264,9 +266,9 @@ fun SmartCleanupScreen(
                     val isChecked = file.absolutePath in state.selectedForDeletion
                     GlassCard(
                       modifier = Modifier.fillMaxWidth(),
-                      cornerRadius = 15.dp,
-                      borderAccentStart = if (isKeep) LiquidEmerald.copy(alpha = 0.72f) else IceCyan.copy(alpha = 0.42f),
-                      borderAccentEnd = if (isKeep) IceCyan.copy(alpha = 0.45f) else FrostedPearl.copy(alpha = 0.24f),
+                      cornerRadius = 18.dp,
+                      borderAccentStart = if (isKeep) LiquidEmerald.copy(alpha = 0.65f) else IceCyan.copy(alpha = 0.38f),
+                      borderAccentEnd = if (isKeep) IceCyan.copy(alpha = 0.40f) else com.example.ui.theme.GlassShadowDeep.copy(alpha = 0.28f),
                       fillAlphaTop = 0.14f,
                       fillAlphaBottom = 0.06f,
                       elevationShadowAlpha = 0.28f,
@@ -324,9 +326,9 @@ fun SmartCleanupScreen(
               val checked = file.absolutePath in state.selectedForDeletion
               GlassCard(
                 modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 18.dp,
-                borderAccentStart = if (checked) NeonCyan else IceCyan.copy(alpha = 0.48f),
-                borderAccentEnd = FrostedPearl.copy(alpha = 0.35f),
+                cornerRadius = 22.dp,
+                borderAccentStart = if (checked) NeonCyan else IceCyan.copy(alpha = 0.42f),
+                borderAccentEnd = com.example.ui.theme.GlassShadowDeep.copy(alpha = 0.30f),
                 onClick = { onToggleSelectPath(file.absolutePath) },
               ) {
                 Row(
@@ -340,7 +342,7 @@ fun SmartCleanupScreen(
                     Text(
                       "${FormatUtils.formatBytes(file.sizeBytes)} • ${file.relativePath}",
                       style = MaterialTheme.typography.bodySmall,
-                      color = WarmAmber,
+                      color = WarmGold,
                       maxLines = 1,
                       overflow = TextOverflow.Ellipsis,
                     )
@@ -358,7 +360,10 @@ fun SmartCleanupScreen(
       }
     }
 
-    // 4. Bottom Floating Glass Action Bar
+    // 4. Bottom Floating Clay Action Bar
+    val hasSelectableInTab =
+      if (selectedTab == 0) state.duplicateGroups.any { it.files.size > 1 }
+      else state.largeFiles.isNotEmpty()
     GlassCard(
       modifier =
         Modifier.align(Alignment.BottomCenter)
@@ -366,7 +371,7 @@ fun SmartCleanupScreen(
           .padding(horizontal = 16.dp, vertical = 12.dp)
           .widthIn(max = 640.dp)
           .fillMaxWidth(),
-      cornerRadius = 24.dp,
+      cornerRadius = 28.dp,
       borderAccentStart = if (state.selectedForDeletion.isNotEmpty()) NeonRed else NeonCyan.copy(alpha = 0.4f),
       borderAccentEnd = WarmAmber.copy(alpha = 0.5f),
       fillAlphaTop = 0.24f,
@@ -375,7 +380,7 @@ fun SmartCleanupScreen(
       BoxWithConstraints(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
       ) {
-        val compactBar = maxWidth < 380.dp
+        val compactBar = maxWidth < 430.dp
         if (compactBar) {
           Column(
             modifier = Modifier.fillMaxWidth(),
@@ -406,8 +411,19 @@ fun SmartCleanupScreen(
               horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
               verticalAlignment = Alignment.CenterVertically,
             ) {
+              if (hasSelectableInTab) {
+                LiquidGlassFrostedButton(
+                  onClick = { onSelectAll(selectedTab) },
+                  modifier = Modifier.testTag("cleanup_select_all"),
+                ) {
+                  Text("Select All", color = IceCyan, maxLines = 1)
+                }
+              }
               if (state.selectedForDeletion.isNotEmpty()) {
-                LiquidGlassFrostedButton(onClick = onDeselectAll) {
+                LiquidGlassFrostedButton(
+                  onClick = onDeselectAll,
+                  modifier = Modifier.testTag("cleanup_deselect_all"),
+                ) {
                   Text("Clear", color = TextPrimary, maxLines = 1)
                 }
               }
@@ -420,7 +436,7 @@ fun SmartCleanupScreen(
               ) {
                 Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.size(6.dp))
-                Text("Delete Selected", fontWeight = FontWeight.Bold, maxLines = 1)
+                Text("Delete", fontWeight = FontWeight.Bold, maxLines = 1)
               }
             }
           }
@@ -447,8 +463,19 @@ fun SmartCleanupScreen(
               )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+              if (hasSelectableInTab) {
+                LiquidGlassFrostedButton(
+                  onClick = { onSelectAll(selectedTab) },
+                  modifier = Modifier.testTag("cleanup_select_all"),
+                ) {
+                  Text("Select All", color = IceCyan, maxLines = 1)
+                }
+              }
               if (state.selectedForDeletion.isNotEmpty()) {
-                LiquidGlassFrostedButton(onClick = onDeselectAll) {
+                LiquidGlassFrostedButton(
+                  onClick = onDeselectAll,
+                  modifier = Modifier.testTag("cleanup_deselect_all"),
+                ) {
                   Text("Deselect All", color = TextPrimary, maxLines = 1)
                 }
               }

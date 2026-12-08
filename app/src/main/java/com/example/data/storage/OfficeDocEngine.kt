@@ -150,6 +150,10 @@ object OfficeDocEngine {
                         currentParagraph = StringBuilder()
                       } else if (parser.name == "t" || parser.name == "w:t") {
                         inText = true
+                      } else if (parser.name == "tab" || parser.name == "w:tab") {
+                        currentParagraph.append('\t')
+                      } else if (parser.name == "br" || parser.name == "w:br") {
+                        currentParagraph.append('\n')
                       }
                     }
                     XmlPullParser.TEXT -> {
@@ -210,12 +214,22 @@ object OfficeDocEngine {
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
 </Relationships>"""
 
-          ZipOutputStream(FileOutputStream(file)).use { zos ->
-            putZipEntry(zos, "[Content_Types].xml", contentTypesXml)
-            putZipEntry(zos, "_rels/.rels", relsXml)
-            putZipEntry(zos, "word/document.xml", documentXml)
+          val tmpFile = File(file.parentFile, ".krono_tmp_${System.nanoTime()}_${file.name}")
+          try {
+            ZipOutputStream(FileOutputStream(tmpFile)).use { zos ->
+              putZipEntry(zos, "[Content_Types].xml", contentTypesXml)
+              putZipEntry(zos, "_rels/.rels", relsXml)
+              putZipEntry(zos, "word/document.xml", documentXml)
+            }
+            if (!tmpFile.renameTo(file)) {
+              tmpFile.copyTo(file, overwrite = true)
+              tmpFile.delete()
+            }
+            true
+          } catch (t: Throwable) {
+            runCatching { tmpFile.delete() }
+            throw t
           }
-          true
         }
         .getOrDefault(false)
     }
@@ -324,9 +338,14 @@ object OfficeDocEngine {
             rowsXml.append("<row r=\"$rowNum\">")
             row.forEachIndexed { cIdx, value ->
               val ref = "${columnLetter(cIdx)}$rowNum"
-              val numeric = value.toDoubleOrNull()
-              if (numeric != null && value.isNotBlank()) {
-                rowsXml.append("<c r=\"$ref\"><v>$value</v></c>")
+              val trimmed = value.trim()
+              val isCleanNumber =
+                trimmed.isNotEmpty() &&
+                  trimmed == value &&
+                  STRICT_XLSX_NUMBER_REGEX.matches(trimmed) &&
+                  (trimmed.toDoubleOrNull()?.isFinite() == true)
+              if (isCleanNumber) {
+                rowsXml.append("<c r=\"$ref\"><v>$trimmed</v></c>")
               } else if (value.isNotEmpty()) {
                 val idx =
                   stringIndexMap.getOrPut(value) {
@@ -387,15 +406,25 @@ object OfficeDocEngine {
   <Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>
 </Types>"""
 
-          ZipOutputStream(FileOutputStream(file)).use { zos ->
-            putZipEntry(zos, "[Content_Types].xml", contentTypesXml)
-            putZipEntry(zos, "_rels/.rels", rootRelsXml)
-            putZipEntry(zos, "xl/workbook.xml", workbookXml)
-            putZipEntry(zos, "xl/_rels/workbook.xml.rels", workbookRelsXml)
-            putZipEntry(zos, "xl/sharedStrings.xml", sharedStringsXml)
-            putZipEntry(zos, "xl/worksheets/sheet1.xml", sheetXml)
+          val tmpFile = File(file.parentFile, ".krono_tmp_${System.nanoTime()}_${file.name}")
+          try {
+            ZipOutputStream(FileOutputStream(tmpFile)).use { zos ->
+              putZipEntry(zos, "[Content_Types].xml", contentTypesXml)
+              putZipEntry(zos, "_rels/.rels", rootRelsXml)
+              putZipEntry(zos, "xl/workbook.xml", workbookXml)
+              putZipEntry(zos, "xl/_rels/workbook.xml.rels", workbookRelsXml)
+              putZipEntry(zos, "xl/sharedStrings.xml", sharedStringsXml)
+              putZipEntry(zos, "xl/worksheets/sheet1.xml", sheetXml)
+            }
+            if (!tmpFile.renameTo(file)) {
+              tmpFile.copyTo(file, overwrite = true)
+              tmpFile.delete()
+            }
+            true
+          } catch (t: Throwable) {
+            runCatching { tmpFile.delete() }
+            throw t
           }
-          true
         }
         .getOrDefault(false)
     }
@@ -441,8 +470,18 @@ object OfficeDocEngine {
                 }
               }
             }
-          file.writeText(csv)
-          true
+          val tmpFile = File(file.parentFile, ".krono_tmp_${System.nanoTime()}_${file.name}")
+          try {
+            tmpFile.writeText(csv)
+            if (!tmpFile.renameTo(file)) {
+              tmpFile.copyTo(file, overwrite = true)
+              tmpFile.delete()
+            }
+            true
+          } catch (t: Throwable) {
+            runCatching { tmpFile.delete() }
+            throw t
+          }
         }
         .getOrDefault(false)
     }
@@ -540,6 +579,7 @@ object OfficeDocEngine {
     val nativeOk =
       runCatching {
           val pdf = PdfDocument()
+          try {
           val pageWidth = 595
           val pageHeight = 842
           val margin = 44f
@@ -617,9 +657,27 @@ object OfficeDocEngine {
           }
 
           targetFile.parentFile?.mkdirs()
-          FileOutputStream(targetFile).use { fos -> pdf.writeTo(fos) }
-          pdf.close()
-          targetFile.exists() && targetFile.length() > 32L
+          val tmpPdf = File(targetFile.parentFile, ".krono_tmp_${System.nanoTime()}_${targetFile.name}")
+          try {
+            FileOutputStream(tmpPdf).use { fos -> pdf.writeTo(fos) }
+            pdf.close()
+            if (tmpPdf.exists() && tmpPdf.length() > 32L) {
+              if (!tmpPdf.renameTo(targetFile)) {
+                tmpPdf.copyTo(targetFile, overwrite = true)
+                tmpPdf.delete()
+              }
+              true
+            } else {
+              tmpPdf.delete()
+              false
+            }
+          } catch (t: Throwable) {
+            runCatching { tmpPdf.delete() }
+            throw t
+          }
+          } finally {
+            runCatching { pdf.close() }
+          }
         }
         .getOrDefault(false)
     if (nativeOk) return true
@@ -706,8 +764,18 @@ object OfficeDocEngine {
         out.append("trailer\n<< /Size ${objects.size + 1} /Root 1 0 R >>\nstartxref\n$xrefStart\n%%EOF\n")
 
         targetFile.parentFile?.mkdirs()
-        targetFile.writeBytes(out.toString().toByteArray(Charsets.ISO_8859_1))
-        true
+        val tmpPdf = File(targetFile.parentFile, ".krono_tmp_${System.nanoTime()}_${targetFile.name}")
+        try {
+          tmpPdf.writeBytes(out.toString().toByteArray(Charsets.ISO_8859_1))
+          if (!tmpPdf.renameTo(targetFile)) {
+            tmpPdf.copyTo(targetFile, overwrite = true)
+            tmpPdf.delete()
+          }
+          true
+        } catch (t: Throwable) {
+          runCatching { tmpPdf.delete() }
+          throw t
+        }
       }
       .getOrDefault(false)
   }
@@ -720,15 +788,23 @@ object OfficeDocEngine {
     }.getOrDefault(emptyList())
   }
 
+  private val STRICT_XLSX_NUMBER_REGEX = Regex("^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$")
+  private const val MAX_RAR_ENTRIES = 10_000
+  private const val MAX_RAR_TOTAL_BYTES = 2L * 1024L * 1024L * 1024L
+
   fun extractRar(file: File, outDir: File): Boolean {
     return runCatching {
       outDir.mkdirs()
       val canonicalRoot = outDir.canonicalPath
       val canonicalPrefix =
         if (canonicalRoot.endsWith(File.separator)) canonicalRoot else "$canonicalRoot${File.separator}"
+      var entryCount = 0
+      var totalExtractedBytes = 0L
       Archive(file).use { archive ->
         var header = archive.nextFileHeader()
         while (header != null) {
+          entryCount++
+          require(entryCount <= MAX_RAR_ENTRIES) { "RAR exceeds safe entry count limit" }
           val normalized = header.fileName.replace('\\', '/').trimStart('/')
           if (normalized.isNotEmpty()) {
             val outFile = File(outDir, normalized)
@@ -741,7 +817,25 @@ object OfficeDocEngine {
             } else {
               outFile.parentFile?.mkdirs()
               FileOutputStream(outFile).use { fos ->
-                archive.extractFile(header, fos)
+                val boundedOut =
+                  object : java.io.OutputStream() {
+                    override fun write(b: Int) {
+                      totalExtractedBytes++
+                      if (totalExtractedBytes > MAX_RAR_TOTAL_BYTES) {
+                        error("RAR exceeds safe extraction size limit")
+                      }
+                      fos.write(b)
+                    }
+
+                    override fun write(b: ByteArray, off: Int, len: Int) {
+                      totalExtractedBytes += len
+                      if (totalExtractedBytes > MAX_RAR_TOTAL_BYTES) {
+                        error("RAR exceeds safe extraction size limit")
+                      }
+                      fos.write(b, off, len)
+                    }
+                  }
+                archive.extractFile(header, boundedOut)
               }
             }
           }
@@ -749,7 +843,10 @@ object OfficeDocEngine {
         }
       }
       true
-    }.getOrDefault(false)
+    }.getOrElse {
+      runCatching { outDir.deleteRecursively() }
+      false
+    }
   }
 
   fun markdownToStyledHtml(markdown: String, title: String): String {
@@ -814,12 +911,12 @@ object OfficeDocEngine {
 <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
 <title>${escapeHtml(title)}</title>
 <style>
-  body { background: #09222C; color: #F8FBFF; font-family: sans-serif; padding: 18px; line-height: 1.6; }
-  h1, h2, h3 { color: #38BDF8; border-bottom: 1px solid rgba(56,189,248,0.30); padding-bottom: 6px; }
-  code { background: rgba(56,189,248,0.18); color: #FBBF24; padding: 2px 6px; border-radius: 6px; font-family: monospace; }
-  pre { background: #0F313E; border: 1px solid rgba(251,191,36,0.42); padding: 12px; border-radius: 12px; overflow-x: auto; color: #A5F3FC; }
+  body { background: #F7F9FF; color: #1E293B; font-family: sans-serif; padding: 18px; line-height: 1.6; }
+  h1, h2, h3 { color: #0284C7; border-bottom: 1.5px solid rgba(2,132,199,0.22); padding-bottom: 6px; }
+  code { background: #E0F2FE; color: #0369A1; padding: 2px 6px; border-radius: 8px; font-family: monospace; }
+  pre { background: #E2E8F6; border: 1.5px solid rgba(148,163,200,0.45); padding: 12px; border-radius: 16px; overflow-x: auto; color: #1E293B; }
   li { margin: 6px 0; }
-  strong { color: #FFA552; }
+  strong { color: #B45309; }
 </style>
 </head>
 <body>$body</body>

@@ -138,9 +138,9 @@ fun kronoTypographyFor(prefs: AppearancePrefs): Typography {
   val crispShadow: Shadow? =
     if (prefs.opticalTextCrispness) {
       Shadow(
-        color = Color(0x9E020C12),
-        offset = Offset(0f, 1.1f),
-        blurRadius = 3.2f,
+        color = Color(0x1E1E293B),
+        offset = Offset(0f, 1.0f),
+        blurRadius = 2.0f,
       )
     } else {
       null

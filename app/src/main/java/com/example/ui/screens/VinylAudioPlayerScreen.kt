@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.rounded.MoreVert
 import com.example.ui.icons.automirrored.rounded.OpenInNew
 import com.example.ui.icons.rounded.AutoAwesome
+import com.example.ui.icons.rounded.Bookmark
 import com.example.ui.icons.rounded.ErrorOutline
 import com.example.ui.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -44,7 +45,6 @@ import com.example.ui.icons.rounded.SkipNext
 import com.example.ui.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Star
 import com.example.ui.icons.rounded.StarOutline
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -72,28 +72,37 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.MediaBookmarkEntity
 import com.example.media.KronoAudioReactiveMeter
 import com.example.model.AudioTrackItem
+import com.example.model.BackgroundVideoSource
 import com.example.model.RepeatModeState
+import com.example.ui.components.AbLoopControlBar
+import com.example.ui.components.ClayDropdownMenu
 import com.example.ui.components.GlassBubbleButton
 import com.example.ui.components.GlassCard
+import com.example.ui.components.GlassChip
 import com.example.ui.components.LiquidGlassActionButton
 import com.example.ui.components.LiquidGlassBadgePill
 import com.example.ui.components.LiquidGlassFrostedButton
 import com.example.ui.components.LiquidGlassIconOrb
 import com.example.ui.components.LiquidWaterTimelineSeekBar
+import com.example.ui.components.MediaBookmarksDialog
+import com.example.ui.icons.rounded.VideoFile
 import com.example.ui.theme.DeepSapphire
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.FrostedPearl
 import com.example.ui.theme.GlassBorderAmber
 import com.example.ui.theme.GlassBorderCyan
-import com.example.ui.theme.GlassSurfaceDark
+import com.example.ui.theme.GlassSurfaceBase
 import com.example.ui.theme.IceCyan
+import com.example.ui.theme.IndigoGlass
 import com.example.ui.theme.LiquidEmerald
 import com.example.ui.theme.MoltenAmber
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonCyanSoft
 import com.example.ui.theme.NeonRed
+import com.example.ui.theme.NeonViolet
 import com.example.ui.theme.ObsidianDeep
 import com.example.ui.theme.PrismaticViolet
 import com.example.ui.theme.TextPrimary
@@ -129,6 +138,14 @@ fun VinylAudioPlayerScreen(
   modifier: Modifier = Modifier,
   onRetryPlayback: () -> Unit = {},
   onOpenExternalTrack: (AudioTrackItem) -> Unit = {},
+  bookmarks: List<MediaBookmarkEntity> = emptyList(),
+  onAddBookmark: (Long, String) -> Unit = { _, _ -> },
+  onDeleteBookmark: (Long) -> Unit = {},
+  onAbSetA: () -> Unit = {},
+  onAbSetB: () -> Unit = {},
+  onAbToggleLoop: () -> Unit = {},
+  onAbClear: () -> Unit = {},
+  onReturnToVideo: (BackgroundVideoSource) -> Unit = {},
 ) {
   val track = state.currentTrack
   if (track == null) {
@@ -178,6 +195,7 @@ fun VinylAudioPlayerScreen(
   val isFavorite = track.path in favoritePaths
   val reactiveLevels by KronoAudioReactiveMeter.audioLevels.collectAsStateWithLifecycle()
   var showMoreMenu by remember { mutableStateOf(false) }
+  var showBookmarksDialog by remember { mutableStateOf(false) }
 
   BoxWithConstraints(
     modifier =
@@ -201,9 +219,11 @@ fun VinylAudioPlayerScreen(
         ) {
           PlayerTopBubbleBar(
             isFavorite = isFavorite,
+            hasBookmarks = bookmarks.isNotEmpty(),
             showMoreMenu = showMoreMenu,
             onDismissMenu = { showMoreMenu = false },
             onBack = onBack,
+            onBookmarks = { showBookmarksDialog = true },
             onShare = { onShareTrack(track) },
             onFavorite = { onToggleFavorite(track.path) },
             onOpenMore = { showMoreMenu = true },
@@ -227,6 +247,16 @@ fun VinylAudioPlayerScreen(
               modifier = Modifier.widthIn(max = 276.dp).aspectRatio(1f),
             )
           }
+          state.backgroundVideoSource?.let { videoSrc ->
+            GlassChip(
+              label = "Return to Video",
+              selected = true,
+              leadingIcon = Icons.Rounded.VideoFile,
+              onClick = { onReturnToVideo(videoSrc) },
+              accentColor = WarmGold,
+              modifier = Modifier.testTag("vinyl_return_to_video_chip"),
+            )
+          }
           MetadataGlassCard(track = track, modifier = Modifier.fillMaxWidth())
           LiquidWaterTimelineSeekBar(
             positionMs = state.positionMs,
@@ -236,6 +266,14 @@ fun VinylAudioPlayerScreen(
             waveformPeaks = track.waveformPeaks,
             onSeekTo = onSeekTo,
             testTagPrefix = "vinyl_timeline",
+          )
+          AbLoopControlBar(
+            abLoop = state.abLoop,
+            onSetA = onAbSetA,
+            onSetB = onAbSetB,
+            onToggleLoop = onAbToggleLoop,
+            onClear = onAbClear,
+            testTagPrefix = "vinyl",
           )
           PlayerBottomControlsRow(
             isPlaying = state.isPlaying,
@@ -295,9 +333,11 @@ fun VinylAudioPlayerScreen(
       ) {
         PlayerTopBubbleBar(
           isFavorite = isFavorite,
+          hasBookmarks = bookmarks.isNotEmpty(),
           showMoreMenu = showMoreMenu,
           onDismissMenu = { showMoreMenu = false },
           onBack = onBack,
+          onBookmarks = { showBookmarksDialog = true },
           onShare = { onShareTrack(track) },
           onFavorite = { onToggleFavorite(track.path) },
           onOpenMore = { showMoreMenu = true },
@@ -323,6 +363,17 @@ fun VinylAudioPlayerScreen(
           )
         }
 
+        state.backgroundVideoSource?.let { videoSrc ->
+          GlassChip(
+            label = "Return to Video: ${videoSrc.title}",
+            selected = true,
+            leadingIcon = Icons.Rounded.VideoFile,
+            onClick = { onReturnToVideo(videoSrc) },
+            accentColor = WarmGold,
+            modifier = Modifier.testTag("vinyl_return_to_video_chip"),
+          )
+        }
+
         MetadataGlassCard(track = track, modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth())
 
         LiquidWaterTimelineSeekBar(
@@ -334,6 +385,16 @@ fun VinylAudioPlayerScreen(
           onSeekTo = onSeekTo,
           modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth(),
           testTagPrefix = "vinyl_timeline",
+        )
+
+        AbLoopControlBar(
+          abLoop = state.abLoop,
+          onSetA = onAbSetA,
+          onSetB = onAbSetB,
+          onToggleLoop = onAbToggleLoop,
+          onClear = onAbClear,
+          testTagPrefix = "vinyl",
+          modifier = Modifier.widthIn(max = 460.dp),
         )
 
         PlayerBottomControlsRow(
@@ -348,6 +409,18 @@ fun VinylAudioPlayerScreen(
           modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth(),
         )
       }
+    }
+
+    if (showBookmarksDialog) {
+      MediaBookmarksDialog(
+        mediaName = track.title,
+        currentPositionMs = state.positionMs,
+        bookmarks = bookmarks,
+        onDismiss = { showBookmarksDialog = false },
+        onAddBookmark = onAddBookmark,
+        onSeekTo = onSeekTo,
+        onDeleteBookmark = onDeleteBookmark,
+      )
     }
   }
 
@@ -396,9 +469,11 @@ fun VinylAudioPlayerScreen(
 @Composable
 private fun PlayerTopBubbleBar(
   isFavorite: Boolean,
+  hasBookmarks: Boolean,
   showMoreMenu: Boolean,
   onDismissMenu: () -> Unit,
   onBack: () -> Unit,
+  onBookmarks: () -> Unit,
   onShare: () -> Unit,
   onFavorite: () -> Unit,
   onOpenMore: () -> Unit,
@@ -420,6 +495,16 @@ private fun PlayerTopBubbleBar(
       modifier = Modifier.testTag("vinyl_back"),
     )
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+      GlassBubbleButton(
+        icon = Icons.Rounded.Bookmark,
+        contentDescription = "Timeline Bookmarks",
+        onClick = onBookmarks,
+        isActive = hasBookmarks,
+        tint = if (hasBookmarks) Color.White else IceCyan,
+        accentStart = IceCyan,
+        accentEnd = NeonViolet,
+        modifier = Modifier.testTag("vinyl_bookmarks_button"),
+      )
       GlassBubbleButton(
         icon = Icons.Rounded.Share,
         contentDescription = "Share track",
@@ -445,17 +530,10 @@ private fun PlayerTopBubbleBar(
           accentStart = PrismaticViolet,
           accentEnd = ElectricBlue,
         )
-        DropdownMenu(
+        ClayDropdownMenu(
           expanded = showMoreMenu,
           onDismissRequest = onDismissMenu,
-          shape = RoundedCornerShape(18.dp),
-          containerColor = GlassSurfaceDark,
-          modifier =
-            Modifier.border(
-              1.4.dp,
-              Brush.linearGradient(listOf(FrostedPearl.copy(alpha = 0.72f), IceCyan.copy(alpha = 0.65f), WarmGold.copy(alpha = 0.5f))),
-              RoundedCornerShape(18.dp),
-            ),
+          borderAccent = PrismaticViolet,
         ) {
           DropdownMenuItem(
             text = { Text("Open in External Player", color = IceCyan) },
@@ -492,7 +570,7 @@ private fun VinylDiscGlassFrame(
 ) {
   GlassCard(
     modifier = modifier.testTag("vinyl_disc_frame"),
-    cornerRadius = 24.dp,
+    cornerRadius = 28.dp,
     borderAccentStart = GlassBorderCyan,
     borderAccentEnd = GlassBorderAmber,
     fillAlphaTop = 0.26f,
@@ -503,7 +581,7 @@ private fun VinylDiscGlassFrame(
         Modifier.fillMaxSize()
           .background(
             Brush.linearGradient(
-              colors = listOf(Color(0x2E428B82), Color(0x16123236), Color(0x28523823)),
+              colors = listOf(com.example.ui.theme.CrystalHighlight, GlassSurfaceBase, WarmGold.copy(alpha = 0.12f)),
               start = Offset.Zero,
               end = Offset(800f, 800f),
             )
@@ -692,7 +770,7 @@ private fun VinylDiscGlassFrame(
             radius = labelRadius * 0.22f,
             center = center,
           )
-          drawCircle(color = ObsidianDeep, radius = labelRadius * 0.1f, center = center)
+          drawCircle(color = Color(0xFF0F172A), radius = labelRadius * 0.1f, center = center)
         }
       }
 
@@ -865,7 +943,7 @@ private fun PlayerBottomControlsRow(
       onClick = onTogglePlayPause,
       size = 78.dp,
       iconSize = 36.dp,
-      tint = if (isPlaying) WarmGold else FrostedPearl,
+      tint = Color.White,
       accentStart = if (isPlaying) MoltenAmber else IceCyan,
       accentEnd = if (isPlaying) IceCyan else WarmGold,
       isActive = true,
@@ -904,8 +982,8 @@ private fun UpNextGlassRow(
 ) {
   GlassCard(
     modifier = Modifier.fillMaxWidth(),
-    cornerRadius = 16.dp,
-    borderAccentStart = if (isNowPlaying) IceCyan else Color.White.copy(alpha = 0.35f),
+    cornerRadius = 22.dp,
+    borderAccentStart = if (isNowPlaying) IceCyan else com.example.ui.theme.GlassShadowDeep.copy(alpha = 0.35f),
     borderAccentEnd = if (isNowPlaying) WarmGold else WarmAmber.copy(alpha = 0.25f),
     fillAlphaTop = if (isNowPlaying) 0.34f else 0.20f,
     fillAlphaBottom = if (isNowPlaying) 0.20f else 0.12f,

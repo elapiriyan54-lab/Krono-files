@@ -1,36 +1,51 @@
 package com.example.data.storage
 
 import android.Manifest
+import android.app.RecoverableSecurityException
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.IntentSender
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.example.data.local.ChronoMemoryEntity
+import com.example.data.local.FileTagNoteEntity
 import com.example.data.local.KronoDatabase
 import com.example.data.local.NotificationEntity
+import com.example.data.local.TrashItemEntity
 import com.example.data.local.VaultItemEntity
 import com.example.model.AudioTrackItem
 import com.example.model.CategorySummary
 import com.example.model.ChronosBucket
+import com.example.model.DateFileSection
 import com.example.model.DuplicateGroup
 import com.example.model.FileCategory
 import com.example.model.FileKind
+import com.example.model.FolderSizeInfo
+import com.example.model.GlanceMetadata
 import com.example.model.KronoFileItem
 import com.example.model.NotificationCategory
 import com.example.model.NotificationSeverity
 import com.example.model.SearchDateFilter
 import com.example.model.SearchSizeFilter
+import com.example.model.SearchSpecialFilter
 import com.example.model.SearchTypeFilter
 import com.example.model.StorageStats
+import com.example.util.FormatUtils
 import com.example.util.KronoCrypto
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
@@ -41,10 +56,17 @@ import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.ArrayDeque
 import java.util.Calendar
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import kotlin.math.abs
+
+class RenameNeedsConsentException(
+  val intentSender: IntentSender,
+  val fileItem: KronoFileItem,
+  val newName: String,
+) : Exception("System permission required to rename ${fileItem.name}")
 
 class KronoStorageRepository(
   private val context: Context,
@@ -52,8 +74,11 @@ class KronoStorageRepository(
 ) {
   val sandboxRootDir: File = File(context.filesDir, "KronoStorage").apply { mkdirs() }
   val vaultDir: File = File(context.filesDir, "KronoSafeVault").apply { mkdirs() }
+  val trashDir: File = File(context.filesDir, ".KronoTrash").apply { mkdirs() }
+  private val audioMetadataCache = ConcurrentHashMap<String, AudioTrackItem>()
+  private val glanceMetadataCache = ConcurrentHashMap<String, GlanceMetadata>()
 
-  private fun notifyMediaScanner(vararg paths: String) {
+  fun notifyMediaScanner(vararg paths: String) {
     val clean = paths.filter { it.isNotBlank() && !it.startsWith("content://") }.distinct().toTypedArray()
     if (clean.isNotEmpty()) {
       runCatching { MediaScannerConnection.scanFile(context, clean, null, null) }
@@ -243,7 +268,7 @@ class KronoStorageRepository(
     return results
   }
 
-  private fun bfsScanFiles(root: File, limit: Int = 12000): List<KronoFileItem> {
+  private suspend fun bfsScanFiles(root: File, limit: Int = 12000): List<KronoFileItem> {
     val results = mutableListOf<KronoFileItem>()
     val seen = HashSet<String>()
     val queue = ArrayDeque<File>()
@@ -251,6 +276,7 @@ class KronoStorageRepository(
     val priorityOrder = setOf("dcim", "pictures", "music", "movies", "download", "downloads", "documents")
 
     while (queue.isNotEmpty() && results.size < limit) {
+      currentCoroutineContext().ensureActive()
       val dir = queue.removeFirst()
       val children = dir.listFiles()?.toList().orEmpty()
       val (dirs, files) = children.partition { it.isDirectory }
@@ -278,8 +304,12 @@ class KronoStorageRepository(
         val mediaItems = queryMediaStoreFiles()
         val clean = relativePath.trim('/')
         val sandboxDir = if (clean.isEmpty()) sandboxRootDir else File(sandboxRootDir, clean)
+        val sandboxCanonical = sandboxRootDir.canonicalPath
+        val sandboxPrefix = if (sandboxCanonical.endsWith(File.separator)) sandboxCanonical else "$sandboxCanonical${File.separator}"
         val sandboxChildren =
-          if (sandboxDir.exists() && sandboxDir.isDirectory && sandboxDir.canonicalPath.startsWith(sandboxRootDir.canonicalPath)) {
+          if (sandboxDir.exists() && sandboxDir.isDirectory &&
+            (sandboxDir.canonicalPath == sandboxCanonical || sandboxDir.canonicalPath.startsWith(sandboxPrefix))
+          ) {
             sandboxDir.listFiles()?.toList().orEmpty()
               .filter { if (it.isDirectory) isScannableDir(it) else !it.name.startsWith(".") }
               .map { toFileItem(it, sandboxRootDir) }
@@ -370,7 +400,9 @@ class KronoStorageRepository(
           (directMedia + sandboxChildren.filter { !it.isDirectory }).forEach { f ->
             merged[f.id] = f
           }
-          return@withContext merged.values.toList()
+          return@withContext merged.values.sortedWith(
+            compareBy<KronoFileItem> { !it.isDirectory }.thenBy { it.name.lowercase() }
+          )
         }
       }
 
@@ -464,7 +496,7 @@ class KronoStorageRepository(
     withContext(Dispatchers.IO) {
       val statPath =
         if (isUsingDeviceStorage) Environment.getExternalStorageDirectory().path
-        else sandboxRootDir.path
+        else sandboxRootDir.apply { if (!exists()) mkdirs() }.path
       val stat = StatFs(statPath)
       val totalBytes = stat.totalBytes
       val freeBytes = stat.availableBytes
@@ -519,21 +551,248 @@ class KronoStorageRepository(
       runCatching {
         val clean = sanitizeFileName(newName)
         require(clean.isNotBlank()) { "Name cannot be empty" }
+        require(clean != "." && clean != "..") { "Invalid name" }
+        if (clean == file.name) return@runCatching file
+
         val src = File(file.absolutePath)
-        val dst = File(src.parentFile, clean)
-        require(!dst.exists()) { "'$clean' already exists" }
-        check(src.renameTo(dst)) { "Unable to rename file" }
-        notifyMediaScanner(src.absolutePath, dst.absolutePath)
+        val hasDirectFile = src.exists() && (src.canWrite() || src.parentFile?.canWrite() == true)
+        val renamedItem =
+          if (hasDirectFile) {
+            val parent = src.parentFile ?: error("Parent folder unavailable")
+            val dst = File(parent, clean)
+            val isCaseOnlyRename = src.name.equals(clean, ignoreCase = true) && src.name != clean
+            if (isCaseOnlyRename) {
+              val tmp = uniqueTarget(parent, ".krono_tmp_${System.currentTimeMillis()}_$clean")
+              check(src.renameTo(tmp)) { "Unable to rename file" }
+              if (!tmp.renameTo(dst)) {
+                runCatching { tmp.renameTo(src) }
+                error("Unable to complete case-only rename")
+              }
+            } else {
+              require(!dst.exists()) { "'$clean' already exists" }
+              check(src.renameTo(dst)) { "Unable to rename file" }
+            }
+            notifyMediaScanner(src.absolutePath, dst.absolutePath)
+            toFileItem(dst).copy(contentUri = file.contentUri)
+          } else if (!file.contentUri.isNullOrBlank()) {
+            val uri = Uri.parse(file.contentUri)
+            val values =
+              ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, clean)
+              }
+            try {
+              val updated = context.contentResolver.update(uri, values, null, null)
+              check(updated > 0) { "Unable to rename media item on storage" }
+            } catch (sec: SecurityException) {
+              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val pi = MediaStore.createWriteRequest(context.contentResolver, listOf(uri))
+                throw RenameNeedsConsentException(pi.intentSender, file, clean)
+              } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q && sec is RecoverableSecurityException) {
+                throw RenameNeedsConsentException(sec.userAction.actionIntent.intentSender, file, clean)
+              } else {
+                throw sec
+              }
+            }
+            val newRel =
+              if (file.parentRelativePath.isBlank()) clean else "${file.parentRelativePath}/$clean"
+            val newAbs =
+              if (file.absolutePath.startsWith("content://")) file.contentUri
+              else File(File(file.absolutePath).parentFile ?: rootDir, clean).absolutePath
+            val ext = clean.substringAfterLast('.', "").lowercase()
+            file.copy(
+              name = clean,
+              absolutePath = newAbs,
+              relativePath = newRel,
+              extension = ext,
+              kind = classifyExtension(ext).takeIf { it != FileKind.OTHER } ?: file.kind,
+              lastModifiedMs = System.currentTimeMillis(),
+            )
+          } else {
+            error("Storage permission does not allow renaming this item")
+          }
+
+        val newTitle = renamedItem.name.substringBeforeLast('.', renamedItem.name)
+        val newParentRel = renamedItem.parentRelativePath.ifBlank { "Storage Root" }
+        runCatching {
+          database.playlistDao().updateTrackPath(file.absolutePath, renamedItem.absolutePath, newTitle)
+          database.favoriteTrackDao().updateFavoritePath(file.absolutePath, renamedItem.absolutePath)
+          database.pinnedDao().updatePinnedPath(
+            oldPath = file.absolutePath,
+            newPath = renamedItem.absolutePath,
+            newName = renamedItem.name,
+            newRelPath = renamedItem.relativePath,
+          )
+          database.intentQueueDao().updateFilePath(
+            oldPath = file.absolutePath,
+            newPath = renamedItem.absolutePath,
+            newName = renamedItem.name,
+            newRelPath = renamedItem.relativePath,
+          )
+          database.safeDropDao().updateFilePath(
+            oldPath = file.absolutePath,
+            newPath = renamedItem.absolutePath,
+            newName = renamedItem.name,
+            newRelPath = renamedItem.relativePath,
+            newParentRel = renamedItem.parentRelativePath,
+          )
+          database.mediaBookmarkDao().updateMediaPath(
+            oldPath = file.absolutePath,
+            newPath = renamedItem.absolutePath,
+            newName = renamedItem.name,
+          )
+          database.chronoMemoryDao().updateFilePath(
+            oldPath = file.absolutePath,
+            newPath = renamedItem.absolutePath,
+            newName = renamedItem.name,
+            newFolderContext = newParentRel,
+          )
+          database.fileTagNoteDao().updateFilePath(file.absolutePath, renamedItem.absolutePath)
+        }
+        audioMetadataCache.keys.filter { it.startsWith("${file.absolutePath}|") }.forEach {
+          audioMetadataCache.remove(it)
+        }
+        glanceMetadataCache.remove(file.absolutePath)
+        renamedItem
+      }
+    }
+
+  suspend fun moveToTrash(items: List<KronoFileItem>): Int =
+    withContext(Dispatchers.IO) {
+      var movedCount = 0
+      val scanTargets = mutableListOf<String>()
+      val protectedCanonicals = setOf(trashDir.canonicalPath, vaultDir.canonicalPath, sandboxRootDir.canonicalPath)
+      for (item in items) {
+        val src = File(item.absolutePath)
+        val srcCanonical = runCatching { src.canonicalPath }.getOrNull()
+        if (srcCanonical != null && srcCanonical in protectedCanonicals) continue
+        val trashTarget = uniqueTarget(trashDir, "${System.currentTimeMillis()}_${item.name}")
+        var stored = false
+        var actualSize = item.sizeBytes
+
+        if (src.exists() && src.canRead()) {
+          actualSize = if (src.isDirectory) src.walkTopDown().filter { !it.isDirectory }.sumOf { it.length() } else src.length()
+          val prePaths = collectScannablePaths(src)
+          val renamed = src.renameTo(trashTarget)
+          if (renamed) {
+            stored = true
+            scanTargets.addAll(prePaths)
+          } else if (src.copyRecursively(trashTarget, overwrite = true)) {
+            if (src.deleteRecursively()) {
+              stored = true
+              scanTargets.addAll(prePaths)
+            } else {
+              runCatching { trashTarget.deleteRecursively() }
+            }
+          }
+        }
+        if (!stored && !item.contentUri.isNullOrBlank() && !item.isDirectory) {
+          val copied =
+            runCatching {
+              openItemInputStream(item)?.use { input ->
+                FileOutputStream(trashTarget).use { output -> input.copyTo(output) }
+              } ?: error("Source stream unavailable")
+            }.isSuccess
+          if (copied && trashTarget.exists()) {
+            actualSize = trashTarget.length()
+            val deletedRows =
+              runCatching { context.contentResolver.delete(Uri.parse(item.contentUri), null, null) }.getOrDefault(0)
+            if (deletedRows > 0) {
+              stored = true
+            } else {
+              runCatching { trashTarget.delete() }
+            }
+          } else {
+            runCatching { trashTarget.delete() }
+          }
+        }
+
+        if (stored) {
+          database.trashDao().insertTrashItem(
+            TrashItemEntity(
+              fileName = item.name,
+              trashFilePath = trashTarget.absolutePath,
+              originalAbsolutePath = item.absolutePath,
+              originalRelativePath = item.relativePath,
+              isDirectory = item.isDirectory,
+              extension = item.extension,
+              kindName = item.kind.name,
+              sizeBytes = actualSize,
+            )
+          )
+          runCatching {
+            database.pinnedDao().unpinItem(item.absolutePath)
+            database.safeDropDao().removeByPath(item.absolutePath)
+            database.intentQueueDao().deleteByFilePath(item.absolutePath)
+            database.fileTagNoteDao().deleteByPath(item.absolutePath)
+          }
+          glanceMetadataCache.remove(item.absolutePath)
+          audioMetadataCache.keys.filter { it.startsWith("${item.absolutePath}|") }.forEach {
+            audioMetadataCache.remove(it)
+          }
+          movedCount++
+        }
+      }
+      if (scanTargets.isNotEmpty()) notifyMediaScanner(*scanTargets.toTypedArray())
+      movedCount
+    }
+
+  suspend fun restoreTrashItem(item: TrashItemEntity): Result<KronoFileItem> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val src = File(item.trashFilePath)
+        require(src.exists()) { "Trashed item no longer exists on disk" }
+        val originalFile = File(item.originalAbsolutePath)
+        val destDir =
+          originalFile.parentFile?.takeIf {
+            (it.exists() || it.mkdirs()) && it.canWrite()
+          } ?: resolveRelativeDir(item.originalRelativePath.substringBeforeLast('/', "Downloads").let {
+            if (it == item.originalRelativePath) "Downloads" else it
+          })
+        val dst = uniqueTarget(destDir, item.fileName)
+        if (!src.renameTo(dst)) {
+          val copied = src.copyRecursively(dst, overwrite = true)
+          check(copied) { "Unable to restore file from Trash" }
+          src.deleteRecursively()
+        }
+        database.trashDao().deleteTrashItem(item.id)
+        notifyMediaScanner(*collectScannablePaths(dst).toTypedArray())
         toFileItem(dst)
       }
+    }
+
+  suspend fun deleteTrashPermanently(item: TrashItemEntity) =
+    withContext(Dispatchers.IO) {
+      runCatching { File(item.trashFilePath).deleteRecursively() }
+      database.trashDao().deleteTrashItem(item.id)
+    }
+
+  suspend fun emptyTrash(): Int =
+    withContext(Dispatchers.IO) {
+      val all = database.trashDao().getAllTrashItems()
+      all.forEach { runCatching { File(it.trashFilePath).deleteRecursively() } }
+      database.trashDao().clearTrash()
+      all.size
     }
 
   suspend fun moveFile(file: KronoFileItem, targetFolderRelativePath: String): Result<KronoFileItem> =
     withContext(Dispatchers.IO) {
       runCatching {
         val src = File(file.absolutePath)
-        val oldScanPaths = collectScannablePaths(src)
+        require(src.exists()) { "Source item does not exist" }
+        val srcCanonical = src.canonicalPath
+        val protectedCanonicals = setOf(trashDir.canonicalPath, vaultDir.canonicalPath, sandboxRootDir.canonicalPath)
+        require(srcCanonical !in protectedCanonicals) { "Cannot move protected system directory" }
+
         val destDir = resolveRelativeDir(targetFolderRelativePath)
+        val destCanonical = destDir.canonicalPath
+        if (src.isDirectory) {
+          val srcPrefix = if (srcCanonical.endsWith(File.separator)) srcCanonical else "$srcCanonical${File.separator}"
+          require(destCanonical != srcCanonical && !destCanonical.startsWith(srcPrefix)) {
+            "Cannot move a folder into itself"
+          }
+        }
+
+        val oldScanPaths = collectScannablePaths(src)
         val dst = uniqueTarget(destDir, src.name)
         if (!src.renameTo(dst)) {
           val copied = src.copyRecursively(dst, overwrite = true)
@@ -543,9 +802,51 @@ class KronoStorageRepository(
           }
           check(src.deleteRecursively()) { "Moved copy created, but could not remove original file" }
         }
+        val movedItem = toFileItem(dst)
+        val newTitle = movedItem.name.substringBeforeLast('.', movedItem.name)
+        runCatching {
+          database.playlistDao().updateTrackPath(file.absolutePath, movedItem.absolutePath, newTitle)
+          database.favoriteTrackDao().updateFavoritePath(file.absolutePath, movedItem.absolutePath)
+          database.pinnedDao().updatePinnedPath(
+            oldPath = file.absolutePath,
+            newPath = movedItem.absolutePath,
+            newName = movedItem.name,
+            newRelPath = movedItem.relativePath,
+          )
+          database.intentQueueDao().updateFilePath(
+            oldPath = file.absolutePath,
+            newPath = movedItem.absolutePath,
+            newName = movedItem.name,
+            newRelPath = movedItem.relativePath,
+          )
+          database.safeDropDao().updateFilePath(
+            oldPath = file.absolutePath,
+            newPath = movedItem.absolutePath,
+            newName = movedItem.name,
+            newRelPath = movedItem.relativePath,
+            newParentRel = movedItem.parentRelativePath,
+          )
+          database.mediaBookmarkDao().updateMediaPath(
+            oldPath = file.absolutePath,
+            newPath = movedItem.absolutePath,
+            newName = movedItem.name,
+          )
+          database.chronoMemoryDao().updateFilePath(
+            oldPath = file.absolutePath,
+            newPath = movedItem.absolutePath,
+            newName = movedItem.name,
+            newFolderContext = movedItem.parentRelativePath.ifBlank { "Storage Root" },
+          )
+          database.fileTagNoteDao().updateFilePath(file.absolutePath, movedItem.absolutePath)
+        }
+        audioMetadataCache.keys.filter { it.startsWith("${file.absolutePath}|") }.forEach {
+          audioMetadataCache.remove(it)
+        }
+        glanceMetadataCache.remove(file.absolutePath)
+
         val newScanPaths = collectScannablePaths(dst)
         notifyMediaScanner(*(oldScanPaths + newScanPaths).toTypedArray())
-        toFileItem(dst)
+        movedItem
       }
     }
 
@@ -554,13 +855,30 @@ class KronoStorageRepository(
       runCatching {
         val src = File(file.absolutePath)
         val destDir = resolveRelativeDir(targetFolderRelativePath)
+        if (src.exists() && src.isDirectory) {
+          val srcCanonical = src.canonicalPath
+          val destCanonical = destDir.canonicalPath
+          val srcPrefix = if (srcCanonical.endsWith(File.separator)) srcCanonical else "$srcCanonical${File.separator}"
+          require(destCanonical != srcCanonical && !destCanonical.startsWith(srcPrefix)) {
+            "Cannot copy a folder into itself"
+          }
+        }
         val dst = uniqueTarget(destDir, file.name)
         if (src.exists() && src.canRead()) {
-          src.copyRecursively(dst, overwrite = true)
+          val copied = src.copyRecursively(dst, overwrite = true)
+          if (!copied) {
+            runCatching { dst.deleteRecursively() }
+            error("Unable to copy file to destination")
+          }
         } else {
-          openItemInputStream(file)?.use { input ->
-            FileOutputStream(dst).use { output -> input.copyTo(output) }
-          } ?: error("Unable to read source file for copying")
+          try {
+            openItemInputStream(file)?.use { input ->
+              FileOutputStream(dst).use { output -> input.copyTo(output) }
+            } ?: error("Unable to read source file for copying")
+          } catch (t: Throwable) {
+            runCatching { dst.delete() }
+            throw t
+          }
         }
         notifyMediaScanner(*collectScannablePaths(dst).toTypedArray())
         toFileItem(dst)
@@ -572,15 +890,31 @@ class KronoStorageRepository(
       var deleted = 0
       val scanTargets = mutableListOf<String>()
       for (path in paths) {
+        var didDelete = false
         if (path.startsWith("content://")) {
           val rows = runCatching { context.contentResolver.delete(Uri.parse(path), null, null) }.getOrDefault(0)
-          if (rows > 0) deleted++
+          if (rows > 0) didDelete = true
         } else {
           val f = File(path)
           val preDeletePaths = if (f.exists()) collectScannablePaths(f) else emptyList()
           if (f.exists() && f.deleteRecursively()) {
-            deleted++
+            didDelete = true
             scanTargets.addAll(preDeletePaths)
+          }
+        }
+        if (didDelete) {
+          deleted++
+          runCatching {
+            database.pinnedDao().unpinItem(path)
+            database.safeDropDao().removeByPath(path)
+            database.intentQueueDao().deleteByFilePath(path)
+            database.favoriteTrackDao().removeFavorite(path)
+            database.playlistDao().removeTracksByFilePath(path)
+            database.fileTagNoteDao().deleteByPath(path)
+          }
+          glanceMetadataCache.remove(path)
+          audioMetadataCache.keys.filter { it.startsWith("$path|") }.forEach {
+            audioMetadataCache.remove(it)
           }
         }
       }
@@ -606,6 +940,7 @@ class KronoStorageRepository(
         val clean = sanitizeFileName(zipName).let { if (it.endsWith(".zip", true)) it else "$it.zip" }
         val destDir = resolveRelativeDir(targetFolderRel)
         val zipFile = uniqueTarget(destDir, clean)
+        val tmpZip = File(destDir, ".zip_tmp_${System.nanoTime()}_${zipFile.name}")
         val usedEntryNames = hashSetOf<String>()
 
         fun uniqueZipEntryName(rawName: String): String {
@@ -626,32 +961,43 @@ class KronoStorageRepository(
         }
 
         var entryCount = 0
-        ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
-          for (item in items) {
-            val file = File(item.absolutePath)
-            if (file.exists() && file.isDirectory) {
-              file.walkTopDown().filter { !it.isDirectory }.forEach { child ->
-                val rel = child.relativeTo(file.parentFile ?: file).path.replace(File.separatorChar, '/')
-                val entryName = uniqueZipEntryName(rel)
-                zos.putNextEntry(ZipEntry(entryName))
-                FileInputStream(child).use { it.copyTo(zos) }
-                zos.closeEntry()
-                entryCount++
-              }
-            } else {
-              openItemInputStream(item)?.use { input ->
-                val entryName = uniqueZipEntryName(item.name.ifBlank { "file" })
-                zos.putNextEntry(ZipEntry(entryName))
-                input.copyTo(zos)
-                zos.closeEntry()
-                entryCount++
+        try {
+          ZipOutputStream(FileOutputStream(tmpZip)).use { zos ->
+            for (item in items) {
+              currentCoroutineContext().ensureActive()
+              val file = File(item.absolutePath)
+              if (file.exists() && file.isDirectory) {
+                file.walkTopDown().filter { !it.isDirectory }.forEach { child ->
+                  val rel = child.relativeTo(file.parentFile ?: file).path.replace(File.separatorChar, '/')
+                  val entryName = uniqueZipEntryName(rel)
+                  zos.putNextEntry(ZipEntry(entryName))
+                  FileInputStream(child).use { it.copyTo(zos) }
+                  zos.closeEntry()
+                  entryCount++
+                }
+              } else {
+                openItemInputStream(item)?.use { input ->
+                  val entryName = uniqueZipEntryName(item.name.ifBlank { "file" })
+                  zos.putNextEntry(ZipEntry(entryName))
+                  input.copyTo(zos)
+                  zos.closeEntry()
+                  entryCount++
+                }
               }
             }
           }
+          require(entryCount > 0) { "No readable files found to compress" }
+          if (!tmpZip.renameTo(zipFile)) {
+            tmpZip.copyTo(zipFile, overwrite = true)
+            tmpZip.delete()
+          }
+          notifyMediaScanner(zipFile.absolutePath)
+          toFileItem(zipFile)
+        } catch (t: Throwable) {
+          runCatching { tmpZip.delete() }
+          runCatching { if (zipFile.exists() && zipFile.length() == 0L) zipFile.delete() }
+          throw t
         }
-        require(entryCount > 0) { "No readable files found to compress" }
-        notifyMediaScanner(zipFile.absolutePath)
-        toFileItem(zipFile)
       }
     }
 
@@ -672,49 +1018,72 @@ class KronoStorageRepository(
             ?: resolveRelativeDir("Archives")
         val baseName = archiveFile.name.substringBeforeLast('.', archiveFile.name)
         val outDir = uniqueTarget(parentDir, baseName).apply { mkdirs() }
-        if (ext == "rar") {
-          val tempRar =
-            if (src.exists() && src.canRead()) null
-            else File(context.cacheDir, "rar_extract_${System.currentTimeMillis()}.rar").also { tmp ->
-              openItemInputStream(archiveFile)?.use { input ->
-                FileOutputStream(tmp).use { output -> input.copyTo(output) }
-              } ?: error("Unable to read RAR archive")
-            }
-          try {
-            val ok = OfficeDocEngine.extractRar(tempRar ?: src, outDir)
-            check(ok) { "Unable to extract RAR archive (solid/RAR5 or encrypted headers unsupported)." }
-          } finally {
-            tempRar?.delete()
-          }
-        } else {
-          val outCanonical = outDir.canonicalPath
-          val outPrefix = if (outCanonical.endsWith(File.separator)) outCanonical else "$outCanonical${File.separator}"
-          val stream = openItemInputStream(archiveFile) ?: error("Unable to open ZIP archive")
-          ZipInputStream(stream).use { zis ->
-            var entry = zis.nextEntry
-            while (entry != null) {
-              val cleanEntryName = entry.name.replace('\\', '/').trimStart('/')
-              if (cleanEntryName.isNotEmpty()) {
-                val outFile = File(outDir, cleanEntryName)
-                val outFileCanonical = outFile.canonicalPath
-                // Strict Zip-slip boundary check with directory separator
-                require(outFileCanonical == outCanonical || outFileCanonical.startsWith(outPrefix)) {
-                  "Invalid archive path"
-                }
-                if (entry.isDirectory) {
-                  outFile.mkdirs()
-                } else {
-                  outFile.parentFile?.mkdirs()
-                  FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
-                }
+        try {
+          if (ext == "rar") {
+            val tempRar =
+              if (src.exists() && src.canRead()) null
+              else File(context.cacheDir, "rar_extract_${System.currentTimeMillis()}.rar").also { tmp ->
+                openItemInputStream(archiveFile)?.use { input ->
+                  FileOutputStream(tmp).use { output -> input.copyTo(output) }
+                } ?: error("Unable to read RAR archive")
               }
-              zis.closeEntry()
-              entry = zis.nextEntry
+            try {
+              val ok = OfficeDocEngine.extractRar(tempRar ?: src, outDir)
+              check(ok) { "Unable to extract RAR archive (solid/RAR5 or encrypted headers unsupported)." }
+            } finally {
+              tempRar?.delete()
+            }
+          } else {
+            val outCanonical = outDir.canonicalPath
+            val outPrefix = if (outCanonical.endsWith(File.separator)) outCanonical else "$outCanonical${File.separator}"
+            val stream = openItemInputStream(archiveFile) ?: error("Unable to open ZIP archive")
+            val buffer = ByteArray(16 * 1024)
+            var entryCount = 0
+            var totalBytes = 0L
+            ZipInputStream(stream).use { zis ->
+              var entry = zis.nextEntry
+              while (entry != null) {
+                currentCoroutineContext().ensureActive()
+                entryCount++
+                require(entryCount <= MAX_ARCHIVE_ENTRIES) {
+                  "Archive exceeds maximum safe entry count ($MAX_ARCHIVE_ENTRIES)"
+                }
+                val cleanEntryName = entry.name.replace('\\', '/').trimStart('/')
+                if (cleanEntryName.isNotEmpty()) {
+                  val outFile = File(outDir, cleanEntryName)
+                  val outFileCanonical = outFile.canonicalPath
+                  // Strict Zip-slip boundary check with directory separator
+                  require(outFileCanonical == outCanonical || outFileCanonical.startsWith(outPrefix)) {
+                    "Invalid archive path"
+                  }
+                  if (entry.isDirectory) {
+                    outFile.mkdirs()
+                  } else {
+                    outFile.parentFile?.mkdirs()
+                    FileOutputStream(outFile).use { fos ->
+                      var read = zis.read(buffer)
+                      while (read != -1) {
+                        totalBytes += read
+                        require(totalBytes <= MAX_ARCHIVE_TOTAL_BYTES) {
+                          "Archive exceeds maximum safe uncompressed size limit"
+                        }
+                        fos.write(buffer, 0, read)
+                        read = zis.read(buffer)
+                      }
+                    }
+                  }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+              }
             }
           }
+          notifyMediaScanner(*collectScannablePaths(outDir).toTypedArray())
+          toFileItem(outDir)
+        } catch (t: Throwable) {
+          runCatching { outDir.deleteRecursively() }
+          throw t
         }
-        notifyMediaScanner(*collectScannablePaths(outDir).toTypedArray())
-        toFileItem(outDir)
       }
     }
 
@@ -828,8 +1197,10 @@ class KronoStorageRepository(
       val bySize = allFiles.groupBy { it.sizeBytes }.filterValues { it.size > 1 }
       val groups = mutableListOf<DuplicateGroup>()
       for ((size, candidates) in bySize) {
+        currentCoroutineContext().ensureActive()
         val byHash =
           candidates.mapNotNull { candidate ->
+            currentCoroutineContext().ensureActive()
             sha256Item(candidate)?.let { hash -> hash to candidate }
           }.groupBy({ it.first }, { it.second })
         for ((hash, matches) in byHash) {
@@ -870,9 +1241,13 @@ class KronoStorageRepository(
           "Kannukkul Nooru Nilava" to ("Ilayaraja" to "Golden Hits Vol.1"),
           "Puthu Vellai Mazhai" to ("A.R. Rahman" to "Roja Classics"),
         )
-      var retriever = MediaMetadataRetriever()
+      var retriever: MediaMetadataRetriever? = null
       try {
         allAudio.map { item ->
+          val cacheKey = "${item.absolutePath}|${item.lastModifiedMs}|${item.sizeBytes}"
+          audioMetadataCache[cacheKey]?.let { cached -> return@map cached }
+
+          val activeRetriever = retriever ?: MediaMetadataRetriever().also { retriever = it }
           val file = File(item.absolutePath)
           val base = item.name.substringBeforeLast('.')
           var id3Title: String? = null
@@ -883,21 +1258,21 @@ class KronoStorageRepository(
           val metaResult =
             runCatching {
               if (item.contentUri != null) {
-                retriever.setDataSource(context, Uri.parse(item.contentUri))
+                activeRetriever.setDataSource(context, Uri.parse(item.contentUri))
               } else {
-                retriever.setDataSource(file.absolutePath)
+                activeRetriever.setDataSource(file.absolutePath)
               }
-              id3Title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }
-              id3Artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }
-              id3Album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.takeIf { it.isNotBlank() }
+              id3Title = activeRetriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }
+              id3Artist = activeRetriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }
+              id3Album = activeRetriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.takeIf { it.isNotBlank() }
               id3DurationMs =
-                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                activeRetriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                   ?.toLongOrNull()
                   ?.takeIf { it > 0L }
             }
           if (metaResult.isFailure) {
-            runCatching { retriever.release() }
-            retriever = MediaMetadataRetriever()
+            runCatching { retriever?.release() }
+            retriever = null
           }
 
           val isSeededSandboxItem =
@@ -911,19 +1286,22 @@ class KronoStorageRepository(
               ?: if (file.exists() && file.canRead()) estimateWavOrAudioDurationMs(file)
               else ((item.sizeBytes / 16_000L).coerceAtLeast(15L)) * 1000L
           val peaks = extractWaveformPeaks(file, item.contentUri, 44)
-          AudioTrackItem(
-            path = item.absolutePath,
-            title = title,
-            artist = artist,
-            album = album,
-            durationMs = durationMs,
-            sizeBytes = item.sizeBytes,
-            waveformPeaks = peaks,
-            contentUri = item.contentUri,
-          )
+          val track =
+            AudioTrackItem(
+              path = item.absolutePath,
+              title = title,
+              artist = artist,
+              album = album,
+              durationMs = durationMs,
+              sizeBytes = item.sizeBytes,
+              waveformPeaks = peaks,
+              contentUri = item.contentUri,
+            )
+          audioMetadataCache[cacheKey] = track
+          track
         }
       } finally {
-        runCatching { retriever.release() }
+        runCatching { retriever?.release() }
       }
     }
 
@@ -934,48 +1312,176 @@ class KronoStorageRepository(
     sizeFilter: SearchSizeFilter,
     dateFilter: SearchDateFilter,
     scopeFolderRelativePath: String?,
+    specialFilter: SearchSpecialFilter = SearchSpecialFilter.NONE,
+    tagsByPath: Map<String, FileTagNoteEntity> = emptyMap(),
+    tagFilter: String? = null,
   ): List<KronoFileItem> {
     val q = query.trim().lowercase()
+    val cleanTagFilter = tagFilter?.trim().orEmpty()
     val now = System.currentTimeMillis()
     val startOfToday = startOfTodayMs()
 
-    return allFiles.filter { item ->
-      if (scopeFolderRelativePath != null && scopeFolderRelativePath.isNotBlank()) {
-        if (!item.relativePath.startsWith(scopeFolderRelativePath)) return@filter false
-      }
-      if (q.isNotEmpty() && !item.name.lowercase().contains(q) && !item.relativePath.lowercase().contains(q)) {
-        return@filter false
-      }
-      val typeMatches =
-        when (typeFilter) {
-          SearchTypeFilter.ALL -> true
-          SearchTypeFilter.IMAGES -> item.kind == FileKind.IMAGE
-          SearchTypeFilter.VIDEOS -> item.kind == FileKind.VIDEO
-          SearchTypeFilter.AUDIO -> item.kind == FileKind.AUDIO
-          SearchTypeFilter.PDF -> item.kind == FileKind.PDF
-          SearchTypeFilter.DOCS -> item.kind == FileKind.DOCX || item.kind == FileKind.TEXT
-          SearchTypeFilter.SHEETS -> item.kind == FileKind.XLSX
-          SearchTypeFilter.CODE -> item.kind == FileKind.CODE
-          SearchTypeFilter.APKS -> item.kind == FileKind.APK
-          SearchTypeFilter.ARCHIVES -> item.kind == FileKind.ARCHIVE
+    val baseFiltered =
+      allFiles.filter { item ->
+        val tagNote = tagsByPath[item.absolutePath]
+        if (cleanTagFilter.isNotEmpty()) {
+          if (tagNote == null || !tagNote.tagLabel.equals(cleanTagFilter, ignoreCase = true)) {
+            return@filter false
+          }
         }
-      if (!typeMatches) return@filter false
-
-      val sizeMatches =
-        item.sizeBytes >= sizeFilter.minBytes &&
-          (sizeFilter.maxBytes == null || item.sizeBytes <= sizeFilter.maxBytes)
-      if (!sizeMatches) return@filter false
-
-      val dateMatches =
-        when (dateFilter) {
-          SearchDateFilter.ANY -> true
-          SearchDateFilter.TODAY -> item.lastModifiedMs >= startOfToday
-          SearchDateFilter.LAST_7_DAYS -> item.lastModifiedMs >= now - 7L * 24L * 3600L * 1000L
-          SearchDateFilter.LAST_30_DAYS -> item.lastModifiedMs >= now - 30L * 24L * 3600L * 1000L
+        if (scopeFolderRelativePath != null && scopeFolderRelativePath.isNotBlank()) {
+          if (!item.relativePath.startsWith(scopeFolderRelativePath)) return@filter false
         }
-      dateMatches
+        if (q.isNotEmpty()) {
+          val matchesNameOrPath =
+            item.name.lowercase().contains(q) || item.relativePath.lowercase().contains(q)
+          val matchesTagOrNote =
+            tagNote != null &&
+              (tagNote.tagLabel.lowercase().contains(q) || tagNote.stickyNote.lowercase().contains(q))
+          if (!matchesNameOrPath && !matchesTagOrNote) {
+            return@filter false
+          }
+        }
+        val typeMatches =
+          when (typeFilter) {
+            SearchTypeFilter.ALL -> true
+            SearchTypeFilter.IMAGES -> item.kind == FileKind.IMAGE
+            SearchTypeFilter.VIDEOS -> item.kind == FileKind.VIDEO
+            SearchTypeFilter.AUDIO -> item.kind == FileKind.AUDIO
+            SearchTypeFilter.PDF -> item.kind == FileKind.PDF
+            SearchTypeFilter.DOCS -> item.kind == FileKind.DOCX || item.kind == FileKind.TEXT
+            SearchTypeFilter.SHEETS -> item.kind == FileKind.XLSX
+            SearchTypeFilter.CODE -> item.kind == FileKind.CODE
+            SearchTypeFilter.APKS -> item.kind == FileKind.APK
+            SearchTypeFilter.ARCHIVES -> item.kind == FileKind.ARCHIVE
+          }
+        if (!typeMatches) return@filter false
+
+        val sizeMatches =
+          item.sizeBytes >= sizeFilter.minBytes &&
+            (sizeFilter.maxBytes == null || item.sizeBytes <= sizeFilter.maxBytes)
+        if (!sizeMatches) return@filter false
+
+        val dateMatches =
+          when (dateFilter) {
+            SearchDateFilter.ANY -> true
+            SearchDateFilter.TODAY -> item.lastModifiedMs >= startOfToday
+            SearchDateFilter.LAST_7_DAYS -> item.lastModifiedMs >= now - 7L * 24L * 3600L * 1000L
+            SearchDateFilter.LAST_30_DAYS -> item.lastModifiedMs >= now - 30L * 24L * 3600L * 1000L
+          }
+        dateMatches
+      }
+
+    return when (specialFilter) {
+      SearchSpecialFilter.NONE -> baseFiltered
+      SearchSpecialFilter.ZERO_BYTE ->
+        baseFiltered.filter { !it.isDirectory && it.sizeBytes == 0L }
+      SearchSpecialFilter.DUPLICATE_CANDIDATES -> {
+        val candidateGroups =
+          baseFiltered
+            .filter { !it.isDirectory && it.sizeBytes > 0L }
+            .groupBy { item -> Pair(normalizeDuplicateStem(item.name), item.sizeBytes) }
+            .values
+            .filter { it.size >= 2 }
+        candidateGroups.flatten().sortedByDescending { it.sizeBytes }
+      }
     }
   }
+
+  suspend fun extractGlanceMetadata(item: KronoFileItem): GlanceMetadata =
+    withContext(Dispatchers.IO) {
+      glanceMetadataCache[item.absolutePath]?.let { return@withContext it }
+      val mime =
+        if (item.isDirectory) "inode/directory" else guessMimeType(item.extension)
+      var widthPx: Int? = null
+      var heightPx: Int? = null
+      var durationMs: Long? = null
+
+      if (!item.isDirectory) {
+        when (item.kind) {
+          FileKind.IMAGE -> {
+            runCatching {
+              val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+              val f = File(item.absolutePath)
+              if (f.exists() && f.canRead()) {
+                BitmapFactory.decodeFile(f.absolutePath, opts)
+              } else if (item.contentUri != null) {
+                context.contentResolver.openInputStream(Uri.parse(item.contentUri))?.use { input ->
+                  BitmapFactory.decodeStream(input, null, opts)
+                }
+              }
+              if (opts.outWidth > 0 && opts.outHeight > 0) {
+                widthPx = opts.outWidth
+                heightPx = opts.outHeight
+              }
+            }
+          }
+          FileKind.VIDEO, FileKind.AUDIO -> {
+            val active = runCatching { MediaMetadataRetriever() }.getOrNull()
+            if (active != null) {
+              try {
+                runCatching {
+                  val f = File(item.absolutePath)
+                  if (f.exists() && f.canRead()) {
+                    active.setDataSource(f.absolutePath)
+                  } else if (item.contentUri != null) {
+                    active.setDataSource(context, Uri.parse(item.contentUri))
+                  }
+                  durationMs =
+                    active
+                      .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                      ?.toLongOrNull()
+                      ?.takeIf { it > 0L }
+                  if (item.kind == FileKind.VIDEO) {
+                    widthPx =
+                      active
+                        .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                        ?.toIntOrNull()
+                        ?.takeIf { it > 0 }
+                    heightPx =
+                      active
+                        .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                        ?.toIntOrNull()
+                        ?.takeIf { it > 0 }
+                  }
+                }
+              } finally {
+                runCatching { active.release() }
+              }
+            }
+          }
+          else -> Unit
+        }
+      }
+
+      val meta =
+        GlanceMetadata(
+          filePath = item.absolutePath,
+          mimeType = mime,
+          widthPx = widthPx,
+          heightPx = heightPx,
+          durationMs = durationMs,
+        )
+      glanceMetadataCache[item.absolutePath] = meta
+      meta
+    }
+
+  suspend fun logChronoMemory(item: KronoFileItem, actionLabel: String) =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        database.chronoMemoryDao().insertMemory(
+          ChronoMemoryEntity(
+            filePath = item.absolutePath,
+            fileName = item.name,
+            folderContext = item.parentRelativePath.ifBlank { "Storage Root" },
+            actionLabel = actionLabel,
+            sizeBytes = item.sizeBytes,
+            kindName = item.kind.name,
+          )
+        )
+        database.chronoMemoryDao().trimOldest()
+      }
+    }
 
   fun groupIntoChronosBuckets(files: List<KronoFileItem>): List<Pair<ChronosBucket, List<KronoFileItem>>> {
     val todayStart = startOfTodayMs()
@@ -997,6 +1503,140 @@ class KronoStorageRepository(
     return ChronosBucket.entries.mapNotNull { bucket ->
       grouped[bucket]?.takeIf { it.isNotEmpty() }?.let { bucket to it }
     }
+  }
+
+  suspend fun analyzeFolderSizes(
+    preScannedFiles: List<KronoFileItem>? = null,
+  ): Pair<Long, List<FolderSizeInfo>> =
+    withContext(Dispatchers.IO) {
+      if (hasMediaFallbackAccess) {
+        val snapshot = (preScannedFiles ?: listAllFilesRecursive()).filter { !it.isDirectory }
+        val grouped =
+          snapshot.groupBy { item ->
+            item.parentRelativePath.substringBefore('/').ifBlank { "Root Media" }
+          }
+        val total = snapshot.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        val infos =
+          grouped.entries.map { (folderName, files) ->
+            val bytes = files.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+            val subCount =
+              files.mapNotNull { it.parentRelativePath.substringAfter('/', "").takeIf(String::isNotBlank) }.distinct().size
+            FolderSizeInfo(
+              name = folderName,
+              relativePath = if (folderName == "Root Media") "" else folderName,
+              absolutePath = File(rootDir, folderName).absolutePath,
+              totalBytes = bytes,
+              directBytes = bytes,
+              fileCount = files.size,
+              subfolderCount = subCount,
+              fractionOfRoot = if (total > 0L) (bytes.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f,
+            )
+          }.sortedByDescending { it.totalBytes }
+        return@withContext total to infos
+      }
+
+      val activeRoot = rootDir
+      val protectedCanonicals = setOf(trashDir.canonicalPath, vaultDir.canonicalPath)
+      val children = activeRoot.listFiles()?.toList().orEmpty()
+      val rawInfos = mutableListOf<FolderSizeInfo>()
+
+      var rootDirectBytes = 0L
+      var rootDirectCount = 0
+
+      for (child in children) {
+        currentCoroutineContext().ensureActive()
+        val canonical = runCatching { child.canonicalPath }.getOrNull()
+        if (canonical != null && canonical in protectedCanonicals) continue
+        if (child.isDirectory) {
+          var dirTotalBytes = 0L
+          var dirDirectBytes = 0L
+          var fileCount = 0
+          var subfolderCount = 0
+          val childCanonical = canonical ?: child.absolutePath
+          child.walkTopDown()
+            .onEnter { sub ->
+              val subCanon = runCatching { sub.canonicalPath }.getOrNull()
+              if (subCanon != null && subCanon in protectedCanonicals) {
+                false
+              } else {
+                if (subCanon != childCanonical) subfolderCount++
+                true
+              }
+            }
+            .forEach { entry ->
+              if (!entry.isDirectory) {
+                val len = entry.length().coerceAtLeast(0L)
+                dirTotalBytes += len
+                fileCount++
+                if (entry.parentFile?.absolutePath == child.absolutePath) {
+                  dirDirectBytes += len
+                }
+              }
+            }
+          val rel = toFileItem(child, activeRoot).relativePath
+          rawInfos.add(
+            FolderSizeInfo(
+              name = child.name,
+              relativePath = rel,
+              absolutePath = child.absolutePath,
+              totalBytes = dirTotalBytes,
+              directBytes = dirDirectBytes,
+              fileCount = fileCount,
+              subfolderCount = subfolderCount,
+              fractionOfRoot = 0f,
+            )
+          )
+        } else {
+          rootDirectBytes += child.length().coerceAtLeast(0L)
+          rootDirectCount++
+        }
+      }
+
+      if (rootDirectCount > 0) {
+        rawInfos.add(
+          FolderSizeInfo(
+            name = "Root Files",
+            relativePath = "",
+            absolutePath = activeRoot.absolutePath,
+            totalBytes = rootDirectBytes,
+            directBytes = rootDirectBytes,
+            fileCount = rootDirectCount,
+            subfolderCount = 0,
+            fractionOfRoot = 0f,
+          )
+        )
+      }
+
+      val totalScanned = rawInfos.sumOf { it.totalBytes }
+      val finalized =
+        rawInfos
+          .sortedByDescending { it.totalBytes }
+          .map { info ->
+            info.copy(
+              fractionOfRoot =
+                if (totalScanned > 0L) (info.totalBytes.toFloat() / totalScanned.toFloat()).coerceIn(0f, 1f)
+                else 0f
+            )
+          }
+      totalScanned to finalized
+    }
+
+  fun groupIntoDateSections(
+    files: List<KronoFileItem>,
+    nowMs: Long = System.currentTimeMillis(),
+  ): List<DateFileSection> {
+    if (files.isEmpty()) return emptyList()
+    val sorted = files.sortedByDescending { it.lastModifiedMs }
+    val grouped = sorted.groupBy { FormatUtils.startOfDayMs(it.lastModifiedMs) }
+    return grouped.entries
+      .sortedByDescending { it.key }
+      .map { (dayStartMs, dayFiles) ->
+        DateFileSection(
+          label = FormatUtils.formatDateSectionLabel(dayStartMs, nowMs),
+          dayStartMs = dayStartMs,
+          files = dayFiles,
+        )
+      }
   }
 
   fun buildShareIntent(file: File): Intent? {
@@ -1027,13 +1667,19 @@ class KronoStorageRepository(
   }
 
   fun toFileItem(file: File, baseRoot: File = rootDir): KronoFileItem {
+    val basePath = baseRoot.absolutePath
+    val basePrefix = if (basePath.endsWith(File.separator)) basePath else "$basePath${File.separator}"
+    val sandboxPath = sandboxRootDir.absolutePath
+    val sandboxPrefix = if (sandboxPath.endsWith(File.separator)) sandboxPath else "$sandboxPath${File.separator}"
+    val fileAbs = file.absolutePath
     val rel =
       when {
-        file == baseRoot -> ""
-        file.absolutePath.startsWith(baseRoot.absolutePath) ->
-          file.relativeTo(baseRoot).path.replace(File.separatorChar, '/')
-        file.absolutePath.startsWith(sandboxRootDir.absolutePath) ->
-          file.relativeTo(sandboxRootDir).path.replace(File.separatorChar, '/')
+        file == baseRoot || fileAbs == basePath -> ""
+        fileAbs.startsWith(basePrefix) ->
+          fileAbs.removePrefix(basePrefix).replace(File.separatorChar, '/')
+        fileAbs == sandboxPath -> ""
+        fileAbs.startsWith(sandboxPrefix) ->
+          fileAbs.removePrefix(sandboxPrefix).replace(File.separatorChar, '/')
         else -> file.name
       }
     val parentRel = rel.substringBeforeLast('/', "")
@@ -1080,7 +1726,7 @@ class KronoStorageRepository(
   }
 
   private fun sanitizeFileName(raw: String): String =
-    raw.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
+    raw.trim().replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), "_")
 
   private fun queryDisplayName(uri: Uri): String? {
     context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
@@ -1165,15 +1811,32 @@ class KronoStorageRepository(
   }
 
   companion object {
+    const val MAX_ARCHIVE_ENTRIES = 10_000
+    const val MAX_ARCHIVE_TOTAL_BYTES = 2L * 1024L * 1024L * 1024L
+
+    fun normalizeDuplicateStem(fileName: String): String {
+      val dotIdx = fileName.lastIndexOf('.')
+      var stem = if (dotIdx > 0) fileName.substring(0, dotIdx) else fileName
+      stem = stem.trim().lowercase()
+      val copySuffixRegex = Regex("(?:\\s*\\(\\d+\\)|[\\s_-]+copy(?:\\s*\\d*)?|[\\s_-]+dup(?:licate)?(?:\\s*\\d*)?)$")
+      while (true) {
+        val next = copySuffixRegex.replace(stem, "").trim()
+        if (next == stem || next.isEmpty()) break
+        stem = next
+      }
+      val ext = if (dotIdx > 0) fileName.substring(dotIdx).lowercase() else ""
+      return "$stem$ext"
+    }
+
     fun classifyExtension(ext: String): FileKind =
       when (ext.lowercase()) {
         "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif" -> FileKind.IMAGE
-        "mp4", "mkv", "avi", "mov", "webm", "flv", "f4v", "3gp", "3g2", "ts", "m2ts", "mts", "m4v", "wmv", "ogv", "vob", "mpeg", "mpg" -> FileKind.VIDEO
+        "mp4", "mkv", "avi", "mov", "webm", "flv", "f4v", "3gp", "3g2", "ts", "m2ts", "mts", "m4v", "wmv", "asf", "divx", "xvid", "ogv", "vob", "mpeg", "mpg", "h264", "264", "hevc", "h265", "265" -> FileKind.VIDEO
         "mp3", "wav", "aac", "flac", "ogg", "oga", "opus", "m4a", "m4b", "mka", "amr", "wma", "aiff", "weba" -> FileKind.AUDIO
         "pdf" -> FileKind.PDF
         "docx", "doc" -> FileKind.DOCX
         "xlsx", "xls", "csv" -> FileKind.XLSX
-        "html", "htm", "css", "js", "json", "xml", "kt", "py", "yaml", "yml", "toml", "sh", "java", "sql", "c", "cpp", "h", "ts", "tsx", "jsx", "gradle", "kts", "properties", "svg" -> FileKind.CODE
+        "html", "htm", "css", "js", "json", "xml", "kt", "py", "yaml", "yml", "toml", "sh", "java", "sql", "c", "cpp", "h", "tsx", "jsx", "gradle", "kts", "properties", "svg" -> FileKind.CODE
         "txt", "md", "log", "ini", "conf", "cfg", "env", "gitignore", "tsv" -> FileKind.TEXT
         "apk" -> FileKind.APK
         "zip", "rar", "7z", "tar", "gz" -> FileKind.ARCHIVE
@@ -1194,14 +1857,17 @@ class KronoStorageRepository(
         "mp4", "m4v" -> "video/mp4"
         "mkv" -> "video/x-matroska"
         "webm" -> "video/webm"
-        "avi" -> "video/x-msvideo"
+        "avi", "divx", "xvid" -> "video/x-msvideo"
         "mov" -> "video/quicktime"
         "3gp", "3g2" -> "video/3gpp"
         "flv", "f4v" -> "video/x-flv"
         "ts", "m2ts", "mts" -> "video/mp2t"
         "wmv" -> "video/x-ms-wmv"
+        "asf" -> "video/x-ms-asf"
         "ogv" -> "video/ogg"
         "mpeg", "mpg", "vob" -> "video/mpeg"
+        "h264", "264" -> "video/avc"
+        "hevc", "h265", "265" -> "video/hevc"
         "mp3" -> "audio/mpeg"
         "aac" -> "audio/aac"
         "m4a", "m4b" -> "audio/mp4"
@@ -1234,7 +1900,7 @@ class KronoStorageRepository(
         "tsv" -> "text/tab-separated-values"
         "html", "htm" -> "text/html"
         "css" -> "text/css"
-        "js", "ts", "jsx", "tsx" -> "application/javascript"
+        "js", "jsx", "tsx" -> "application/javascript"
         "json" -> "application/json"
         "xml" -> "application/xml"
         "zip" -> "application/zip"

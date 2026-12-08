@@ -74,7 +74,7 @@ object KronoAudioReactiveMeter {
       }
     }.apply {
       if (preferExtensions) {
-        setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+        setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
       }
       setEnableDecoderFallback(true)
     }

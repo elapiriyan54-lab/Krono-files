@@ -10,6 +10,8 @@ import com.example.data.local.SyncedFileEntity
 import com.example.data.storage.KronoStorageRepository
 import com.example.model.KronoFileItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
@@ -145,6 +147,7 @@ class GoogleDriveSyncRepository(
         val total = syncableFiles.size
 
         syncableFiles.forEachIndexed { index, item ->
+          currentCoroutineContext().ensureActive()
           onProgress(index + 1, total, item.name)
           val ledgerKey = item.contentUri ?: item.absolutePath
           val ledgerEntry = existingLedger[ledgerKey] ?: existingLedger[item.absolutePath]
@@ -206,7 +209,8 @@ class GoogleDriveSyncRepository(
               )
               uploaded++
             }
-            .onFailure {
+            .onFailure { err ->
+              if (err is UnauthorizedDriveException) throw err
               failed++
             }
         }
@@ -280,6 +284,9 @@ class GoogleDriveSyncRepository(
             .build()
         client.newCall(req).execute().use { response ->
           val respStr = response.body?.string().orEmpty()
+          if (response.code == 401) {
+            throw UnauthorizedDriveException("Google Drive authorization expired. Please reconnect.")
+          }
           if (response.code == 404) {
             throw FileNotFoundRemoteException()
           }
@@ -327,6 +334,9 @@ class GoogleDriveSyncRepository(
           .build()
       client.newCall(req).execute().use { response ->
         val respStr = response.body?.string().orEmpty()
+        if (response.code == 401) {
+          throw UnauthorizedDriveException("Google Drive authorization expired. Please reconnect.")
+        }
         check(response.isSuccessful) { "Drive upload error (${response.code}): ${extractApiError(respStr)}" }
         JSONObject(respStr).getString("id")
       }
@@ -356,6 +366,9 @@ class GoogleDriveSyncRepository(
     val sessionUri =
       client.newCall(initReq).execute().use { initResp ->
         val respStr = initResp.body?.string().orEmpty()
+        if (initResp.code == 401) {
+          throw UnauthorizedDriveException("Google Drive authorization expired. Please reconnect.")
+        }
         if (initResp.code == 404 && usePatchForInit) {
           throw FileNotFoundRemoteException()
         }
@@ -385,6 +398,9 @@ class GoogleDriveSyncRepository(
         .build()
     client.newCall(uploadReq).execute().use { uploadResp ->
       val respStr = uploadResp.body?.string().orEmpty()
+      if (uploadResp.code == 401) {
+        throw UnauthorizedDriveException("Google Drive authorization expired. Please reconnect.")
+      }
       check(uploadResp.isSuccessful) { "Drive resumable upload error (${uploadResp.code}): ${extractApiError(respStr)}" }
       return JSONObject(respStr).getString("id")
     }
@@ -410,6 +426,8 @@ class GoogleDriveSyncRepository(
   }
 
   private class FileNotFoundRemoteException : RuntimeException()
+
+  private class UnauthorizedDriveException(message: String) : RuntimeException(message)
 
   private class StreamingDriveMultipartBody(
     private val boundary: String,

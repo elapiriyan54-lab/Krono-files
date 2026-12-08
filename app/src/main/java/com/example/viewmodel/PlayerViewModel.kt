@@ -13,8 +13,11 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.example.media.AbLoopHelper
 import com.example.media.KronoPlaybackService
+import com.example.model.AbLoopState
 import com.example.model.AudioTrackItem
+import com.example.model.BackgroundVideoSource
 import com.example.model.RepeatModeState
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.Job
@@ -42,6 +45,8 @@ data class AudioPlayerUiState(
   val inactivityAlertVisible: Boolean = false,
   val inactivityCountdownSec: Int = 30,
   val sleepTimerMinutes: Int? = null,
+  val abLoop: AbLoopState = AbLoopState(),
+  val backgroundVideoSource: BackgroundVideoSource? = null,
   val errorMessage: String? = null,
 ) {
   val currentTrack: AudioTrackItem?
@@ -51,7 +56,9 @@ data class AudioPlayerUiState(
 class PlayerViewModel(application: Application) : AndroidViewModel(application) {
   private var controllerFuture: ListenableFuture<MediaController>? = null
   private var mediaController: MediaController? = null
-  private var pendingQueueStart: Pair<List<AudioTrackItem>, Int>? = null
+  @Volatile private var pendingQueueStart: Pair<List<AudioTrackItem>, Int>? = null
+  @Volatile private var pendingStartPositionMs: Long = 0L
+  @Volatile private var isCleared = false
 
   private val _audioState = MutableStateFlow(AudioPlayerUiState())
   val audioState: StateFlow<AudioPlayerUiState> = _audioState.asStateFlow()
@@ -88,6 +95,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
               currentIndex = idx,
               durationMs = (player.duration.takeIf { d -> d > 0 } ?: it.queue[idx].durationMs).coerceAtLeast(1L),
+              abLoop = AbLoopState(),
               errorMessage = null,
             )
           }
@@ -122,12 +130,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
   init {
-    connectMediaController()
     startProgressTicker()
     startInactivityMonitor()
   }
 
-  private fun connectMediaController() {
+  private fun ensureControllerConnected() {
+    if (isCleared || mediaController != null || controllerFuture != null) return
     val app = getApplication<Application>()
     val sessionToken = SessionToken(app, ComponentName(app, KronoPlaybackService::class.java))
     val future = MediaController.Builder(app, sessionToken).buildAsync()
@@ -136,6 +144,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
       {
         runCatching {
           val controller = future.get()
+          if (isCleared) {
+            runCatching { controller.release() }
+            return@addListener
+          }
           mediaController = controller
           controller.addListener(playerListener)
           val pending = pendingQueueStart
@@ -177,6 +189,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
               )
             }
           }
+        }.onFailure {
+          controllerFuture = null
         }
       },
       ContextCompat.getMainExecutor(app),
@@ -187,6 +201,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     if (tracks.isEmpty()) return
     val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
     markUserInteraction()
+    pendingStartPositionMs = 0L
 
     _audioState.update {
       it.copy(
@@ -195,6 +210,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         durationMs = tracks[safeIndex].durationMs.coerceAtLeast(1L),
         positionMs = 0L,
         isPlaying = true,
+        abLoop = AbLoopState(),
+        backgroundVideoSource = null,
         errorMessage = null,
       )
     }
@@ -204,10 +221,88 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
       applyQueueToPlayer(controller, tracks, safeIndex)
     } else {
       pendingQueueStart = tracks to safeIndex
+      ensureControllerConnected()
+    }
+  }
+
+  fun handoffVideoToBackgroundAudio(
+    videoPath: String,
+    title: String,
+    startPositionMs: Long,
+    abLoop: AbLoopState = AbLoopState(),
+  ) {
+    markUserInteraction()
+    val safeStart = startPositionMs.coerceAtLeast(0L)
+    pendingStartPositionMs = safeStart
+    val videoFile = File(videoPath)
+    val track =
+      AudioTrackItem(
+        path = videoPath,
+        title = title.ifBlank { videoFile.nameWithoutExtension.ifBlank { "Video Audio" } },
+        artist = "Video Background Audio",
+        album = "KronoFiles Video",
+        durationMs = 1L,
+        sizeBytes = if (videoFile.exists()) videoFile.length() else 0L,
+        waveformPeaks = List(44) { idx -> if (idx % 2 == 0) 0.65f else 0.38f },
+        contentUri = videoPath.takeIf { it.startsWith("content://") },
+      )
+    val queue = listOf(track)
+    _audioState.update {
+      it.copy(
+        queue = queue,
+        currentIndex = 0,
+        positionMs = safeStart,
+        durationMs = 1L,
+        isPlaying = true,
+        abLoop = abLoop,
+        backgroundVideoSource = BackgroundVideoSource(videoPath, track.title),
+        errorMessage = null,
+      )
+    }
+    val controller = mediaController
+    if (controller != null) {
+      applyQueueToPlayer(controller, queue, 0)
+    } else {
+      pendingQueueStart = queue to 0
+      ensureControllerConnected()
+    }
+  }
+
+  fun clearBackgroundVideoSource() {
+    _audioState.update { it.copy(backgroundVideoSource = null) }
+  }
+
+  fun setAbPointA() {
+    markUserInteraction()
+    _audioState.update { cur ->
+      cur.copy(abLoop = AbLoopHelper.setPointA(cur.abLoop, cur.positionMs, cur.durationMs))
+    }
+  }
+
+  fun setAbPointB() {
+    markUserInteraction()
+    _audioState.update { cur ->
+      cur.copy(abLoop = AbLoopHelper.setPointB(cur.abLoop, cur.positionMs, cur.durationMs))
+    }
+  }
+
+  fun toggleAbLoop() {
+    markUserInteraction()
+    _audioState.update { cur ->
+      cur.copy(abLoop = AbLoopHelper.toggleLoop(cur.abLoop))
+    }
+  }
+
+  fun clearAbLoop() {
+    markUserInteraction()
+    _audioState.update { cur ->
+      cur.copy(abLoop = AbLoopHelper.clear())
     }
   }
 
   private fun applyQueueToPlayer(player: Player, tracks: List<AudioTrackItem>, safeIndex: Int) {
+    val startPos = pendingStartPositionMs.coerceAtLeast(0L)
+    pendingStartPositionMs = 0L
     player.stop()
     player.clearMediaItems()
     val mediaItems =
@@ -230,7 +325,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
           .setMediaMetadata(metadata)
           .build()
       }
-    player.setMediaItems(mediaItems, safeIndex, 0L)
+    player.setMediaItems(mediaItems, safeIndex, startPos)
     val state = _audioState.value
     player.shuffleModeEnabled = state.shuffleEnabled
     player.repeatMode =
@@ -250,8 +345,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     if (state.queue.isEmpty()) return
     _audioState.update { it.copy(errorMessage = null, isPlaying = true) }
     val controller = mediaController
+    val targetIdx = state.currentIndex.coerceIn(0, state.queue.lastIndex)
     if (controller != null) {
-      applyQueueToPlayer(controller, state.queue, state.currentIndex.coerceIn(0, state.queue.lastIndex))
+      applyQueueToPlayer(controller, state.queue, targetIdx)
+    } else {
+      pendingQueueStart = state.queue to targetIdx
+      ensureControllerConnected()
     }
   }
 
@@ -262,16 +361,21 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
   fun selectTrackInQueue(index: Int) {
     if (index !in _audioState.value.queue.indices) return
     markUserInteraction()
-    mediaController?.let { player ->
+    val player = mediaController
+    if (player != null) {
       player.seekTo(index, 0L)
       player.setPlaybackSpeed(1.0f)
       player.play()
+    } else {
+      pendingQueueStart = _audioState.value.queue to index
+      ensureControllerConnected()
     }
     _audioState.update {
       it.copy(
         currentIndex = index,
         positionMs = 0L,
         durationMs = it.queue[index].durationMs.coerceAtLeast(1L),
+        abLoop = AbLoopState(),
         errorMessage = null,
       )
     }
@@ -279,7 +383,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
   fun togglePlayPause() {
     markUserInteraction()
-    val player = mediaController ?: return
+    val player = mediaController
+    if (player == null) {
+      val state = _audioState.value
+      if (state.queue.isNotEmpty()) {
+        pendingQueueStart = state.queue to state.currentIndex.coerceIn(0, state.queue.lastIndex)
+        ensureControllerConnected()
+      }
+      return
+    }
     if (player.isPlaying) {
       player.pause()
     } else {
@@ -409,11 +521,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     progressJob =
       viewModelScope.launch {
         while (true) {
-          delay(32L)
           val player = mediaController
           if (player != null && player.isPlaying && !_audioState.value.isScrubbingVinyl) {
-            val pos = player.currentPosition.coerceAtLeast(0L)
+            val rawPos = player.currentPosition.coerceAtLeast(0L)
             val dur = player.duration.takeIf { it > 0 } ?: _audioState.value.durationMs
+            val loopTarget = AbLoopHelper.resolveLoopSeekMs(rawPos, dur, _audioState.value.abLoop)
+            val pos =
+              if (loopTarget != null) {
+                player.seekTo(loopTarget)
+                loopTarget
+              } else {
+                rawPos
+              }
             _audioState.update {
               it.copy(
                 positionMs = pos,
@@ -421,6 +540,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 vinylRotationDegrees = (it.vinylRotationDegrees + 0.55f) % 360f,
               )
             }
+            delay(32L)
+          } else {
+            delay(200L)
           }
         }
       }
@@ -460,9 +582,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
   override fun onCleared() {
     super.onCleared()
+    isCleared = true
+    pendingQueueStart = null
     progressJob?.cancel()
     inactivityJob?.cancel()
     mediaController?.removeListener(playerListener)
+    mediaController = null
     controllerFuture?.let { MediaController.releaseFuture(it) }
+    controllerFuture = null
   }
 }

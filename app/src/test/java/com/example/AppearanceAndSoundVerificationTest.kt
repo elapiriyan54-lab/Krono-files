@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -16,19 +17,39 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.text.font.FontWeight
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.KronoDatabase
 import com.example.data.local.KronoPreferences
+import com.example.data.storage.KronoFileSeeder
+import com.example.ui.components.ClaySwitch
 import com.example.ui.components.GlassBubbleButton
 import com.example.ui.components.LiquidGlassActionButton
 import com.example.ui.components.LiquidGlassFrostedButton
 import com.example.ui.screens.AppearanceSettingsScreen
+import com.example.ui.theme.ActiveAccentCyan
 import com.example.ui.theme.AppearancePrefs
+import com.example.ui.theme.BackdropBottom
+import com.example.ui.theme.BackdropMid
+import com.example.ui.theme.BackdropTop
+import com.example.ui.theme.CrystalSpecular
+import com.example.ui.theme.CyanGlass
+import com.example.ui.theme.DeepSapphire
+import com.example.ui.theme.DefaultTextMuted
 import com.example.ui.theme.DefaultTextPrimary
+import com.example.ui.theme.DefaultTextSecondary
+import com.example.ui.theme.GlassLowerDepth
+import com.example.ui.theme.GlassSpecularHighlight
+import com.example.ui.theme.GlassSurfaceBase
+import com.example.ui.theme.IceCyan
+import com.example.ui.theme.IndigoGlass
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.KronoFilesTheme
 import com.example.ui.theme.KronoFontColorPreset
 import com.example.ui.theme.KronoFontStylePreset
 import com.example.ui.theme.KronoLetterSpacing
 import com.example.ui.theme.KronoTypography
+import com.example.ui.theme.LiquidEmerald
+import com.example.ui.theme.MoltenAmber
+import com.example.ui.theme.PrismaticViolet
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.kronoTypographyFor
 import com.example.util.KronoSoundCue
@@ -48,6 +69,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -258,5 +280,83 @@ class AppearanceAndSoundVerificationTest {
     assertTrue(reset.customStyleEnabled)
     assertEquals(KronoFontColorPreset.PURE_PEARL, reset.fontColorPreset)
     assertTrue(reset.actionSoundsEnabled)
+  }
+
+  @Test
+  fun claymorphismPaletteMatchesExactSpec() {
+    assertEquals(Color(0xFFEAEEF9), BackdropTop)
+    assertEquals(Color(0xFFF3F6FD), BackdropMid)
+    assertEquals(Color(0xFFE5EAF8), BackdropBottom)
+    assertEquals(Color(0xFFF7F9FF), GlassSurfaceBase)
+    assertEquals(Color(0xFFFFFFFF), GlassSpecularHighlight)
+    assertEquals(Color(0xFFE2E8F6), GlassLowerDepth)
+    assertEquals(Color(0xFF0891B2), CyanGlass)
+    assertEquals(Color(0xFF0284C7), IceCyan)
+    assertEquals(Color(0xFF059669), LiquidEmerald)
+    assertEquals(Color(0xFF2563EB), DeepSapphire)
+    assertEquals(Color(0xFF4F46E5), IndigoGlass)
+    assertEquals(Color(0xFFD97706), MoltenAmber)
+    assertEquals(Color(0xFF7C3AED), PrismaticViolet)
+    assertEquals(Color(0xFFF0F7FF), CrystalSpecular)
+    assertEquals(Color(0xFF1E293B), DefaultTextPrimary)
+    assertEquals(Color(0xFF475569), DefaultTextSecondary)
+    assertEquals(Color(0xFF64748B), DefaultTextMuted)
+    assertEquals(Color(0xFF0369A1), ActiveAccentCyan)
+    assertEquals(Color(0xFF1E293B), KronoFontColorPreset.PURE_PEARL.primary)
+    assertEquals(Color(0xFF475569), KronoFontColorPreset.PURE_PEARL.secondary)
+    assertEquals(Color(0xFF64748B), KronoFontColorPreset.PURE_PEARL.muted)
+  }
+
+  @Test
+  fun claySwitchTogglesCheckedStateAndPlaysToggleSoundCue() {
+    val played = mutableListOf<KronoSoundCue>()
+    var checked by mutableStateOf(false)
+
+    composeTestRule.setContent {
+      KronoFilesTheme {
+        CompositionLocalProvider(LocalKronoSound provides { cue -> played.add(cue) }) {
+          ClaySwitch(
+            checked = checked,
+            onCheckedChange = { checked = it },
+            modifier = androidx.compose.ui.Modifier.testTag("clay_switch_test"),
+          )
+        }
+      }
+    }
+
+    composeTestRule.onNodeWithTag("clay_switch_test").assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+    assertTrue(checked)
+    assertEquals(listOf(KronoSoundCue.TOGGLE), played)
+
+    composeTestRule.onNodeWithTag("clay_switch_test").performClick()
+    composeTestRule.waitForIdle()
+    assertFalse(checked)
+    assertEquals(listOf(KronoSoundCue.TOGGLE, KronoSoundCue.TOGGLE), played)
+  }
+
+  @Test
+  fun seederProducesPureClaymorphismAssetsWithoutGlassOrBlur(): Unit = runBlocking {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val db = KronoDatabase.getInstance(app)
+    val prefs = KronoPreferences(app)
+    val tempRoot = File(app.cacheDir, "clay_seed_test_${System.currentTimeMillis()}").apply { mkdirs() }
+    try {
+      prefs.setSeededVersion("")
+      KronoFileSeeder.ensureSeeded(app, tempRoot, db, prefs)
+
+      val clayHtml = File(tempRoot, "Documents/clay_preview.html")
+      val themeCss = File(tempRoot, "Documents/theme.css")
+      assertTrue("clay_preview.html must exist", clayHtml.exists())
+      assertFalse("legacy glass_preview.html must not be created", File(tempRoot, "Documents/glass_preview.html").exists())
+      val htmlText = clayHtml.readText()
+      val cssText = themeCss.readText()
+      assertTrue(htmlText.contains("clay-panel"))
+      assertFalse(htmlText.contains("glassmorphism", ignoreCase = true))
+      assertFalse(cssText.contains("backdrop-filter", ignoreCase = true))
+      assertTrue(cssText.contains(".clay-panel"))
+    } finally {
+      tempRoot.deleteRecursively()
+    }
   }
 }

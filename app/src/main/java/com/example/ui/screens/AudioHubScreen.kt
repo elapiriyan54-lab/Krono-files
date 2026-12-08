@@ -3,7 +3,8 @@ package com.example.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -35,15 +37,15 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.MoreVert
 import com.example.ui.icons.rounded.DragHandle
 import com.example.ui.icons.rounded.MusicNote
+import com.example.ui.icons.rounded.PushPin
 import com.example.ui.icons.rounded.QueueMusic
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -60,8 +62,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,6 +74,7 @@ import androidx.compose.ui.zIndex
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.PlaylistTrackEntity
 import com.example.model.AudioTrackItem
+import com.example.ui.components.ClayDropdownMenu
 import com.example.ui.components.GlassBubbleButton
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassChip
@@ -81,23 +84,27 @@ import com.example.ui.components.LiquidGlassActionButton
 import com.example.ui.components.LiquidGlassCheckboxOrb
 import com.example.ui.components.LiquidGlassFrostedButton
 import com.example.ui.components.LiquidGlassIconOrb
+import com.example.ui.components.clayOutlinedTextFieldColors
+import com.example.ui.theme.ActiveAccentCyan
 import com.example.ui.theme.DeepSapphire
 import com.example.ui.theme.FrostedPearl
-import com.example.ui.theme.GlassSurfaceDark
+import com.example.ui.theme.GlassShadowDeep
+import com.example.ui.theme.GlassSurfaceBase
 import com.example.ui.theme.IceCyan
+import com.example.ui.theme.IndigoGlass
 import com.example.ui.theme.MoltenAmber
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonRed
-import com.example.ui.theme.ObsidianDeep
-import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WarmAmber
+import com.example.ui.theme.WarmAmberDeep
 import com.example.ui.theme.WarmGold
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.text.style.TextAlign
 import com.example.util.FormatUtils
 import com.example.util.KronoSoundCue
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 @Composable
@@ -113,14 +120,24 @@ fun AudioHubScreen(
   onCommitPlaylistOrder: (List<PlaylistTrackEntity>) -> Unit = {},
   onRemoveTrackFromPlaylist: (Long) -> Unit,
   onDeletePlaylist: (Long) -> Unit,
+  initialPlaylistId: Long = -1L,
+  pinnedPaths: Set<String> = emptySet(),
+  onTogglePinPlaylist: (PlaylistEntity, Int) -> Unit = { _, _ -> },
   modifier: Modifier = Modifier,
 ) {
-  var selectedTab by remember { mutableIntStateOf(0) } // 0=All Tracks, 1=Playlists
-  var activePlaylistId by remember { mutableStateOf<Long?>(null) }
+  var selectedTab by remember(initialPlaylistId) { mutableIntStateOf(if (initialPlaylistId > 0L) 1 else 0) } // 0=All Tracks, 1=Playlists
+  var activePlaylistId by remember(initialPlaylistId) { mutableStateOf(initialPlaylistId.takeIf { it > 0L }) }
   var showCreatePlaylistDialog by remember { mutableStateOf(false) }
   var addToPlaylistTarget by remember { mutableStateOf<AudioTrackItem?>(null) }
   var deletePlaylistTarget by remember { mutableStateOf<PlaylistEntity?>(null) }
   var removeTrackTarget by remember { mutableStateOf<PlaylistTrackEntity?>(null) }
+
+  LaunchedEffect(initialPlaylistId) {
+    if (initialPlaylistId > 0L) {
+      selectedTab = 1
+      activePlaylistId = initialPlaylistId
+    }
+  }
 
   BackHandler(enabled = activePlaylistId != null) {
     activePlaylistId = null
@@ -130,6 +147,15 @@ fun AudioHubScreen(
   val activePlaylistTracks =
     remember(allPlaylistTracks, activePlaylistId) {
       allPlaylistTracks.filter { it.playlistId == activePlaylistId }.sortedBy { it.sortOrder }
+    }
+  val trackCountByPlaylist =
+    remember(allPlaylistTracks) {
+      allPlaylistTracks.groupingBy { it.playlistId }.eachCount()
+    }
+  val trackByPath = remember(allTracks) { allTracks.associateBy { it.path } }
+  val trackByUri =
+    remember(allTracks) {
+      allTracks.mapNotNull { t -> t.contentUri?.let { uri -> uri to t } }.toMap()
     }
 
   val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -181,7 +207,7 @@ fun AudioHubScreen(
           }
         Text(
           text =
-            if (activePlaylist != null) "$trackCountText • Long-press handle or tap ⋮ to reorder"
+            if (activePlaylist != null) "$trackCountText • Drag handle to reorder anywhere"
             else trackCountText,
           style = MaterialTheme.typography.bodySmall,
           color = WarmGold,
@@ -226,9 +252,9 @@ fun AudioHubScreen(
             itemsIndexed(allTracks, key = { idx, t -> "${t.path}_$idx" }) { _, track ->
               GlassCard(
                 modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 18.dp,
-                borderAccentStart = NeonCyan.copy(alpha = 0.45f),
-                borderAccentEnd = WarmAmber.copy(alpha = 0.4f),
+                cornerRadius = 24.dp,
+                borderAccentStart = NeonCyan.copy(alpha = 0.42f),
+                borderAccentEnd = WarmAmber.copy(alpha = 0.36f),
                 onClick = { onPlayTrack(track, -1L) },
               ) {
                 Row(
@@ -241,7 +267,7 @@ fun AudioHubScreen(
                     Text(track.title, style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("${track.artist} • ${track.album}", style = MaterialTheme.typography.bodySmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                   }
-                  Text(FormatUtils.formatDuration(track.durationMs), style = MaterialTheme.typography.labelMedium, color = NeonCyan)
+                  Text(FormatUtils.formatDuration(track.durationMs), style = MaterialTheme.typography.labelMedium, color = ActiveAccentCyan)
                   if (playlists.isNotEmpty()) {
                     GlassBubbleButton(
                       icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
@@ -273,18 +299,19 @@ fun AudioHubScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
           ) {
             itemsIndexed(playlists, key = { _, p -> p.id }) { _, playlist ->
-              val count = allPlaylistTracks.count { it.playlistId == playlist.id }
+              val count = trackCountByPlaylist[playlist.id] ?: 0
+              val isPinned = "playlist://${playlist.id}" in pinnedPaths
               GlassCard(
                 modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 20.dp,
-                borderAccentStart = WarmGold.copy(alpha = 0.65f),
-                borderAccentEnd = IceCyan.copy(alpha = 0.45f),
+                cornerRadius = 24.dp,
+                borderAccentStart = WarmGold.copy(alpha = 0.58f),
+                borderAccentEnd = IceCyan.copy(alpha = 0.46f),
                 onClick = { activePlaylistId = playlist.id },
               ) {
                 Row(
                   modifier = Modifier.fillMaxWidth().padding(14.dp),
                   verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(12.dp),
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                   LiquidGlassIconOrb(
                     icon = Icons.Rounded.QueueMusic,
@@ -306,6 +333,19 @@ fun AudioHubScreen(
                     )
                   }
                   GlassBubbleButton(
+                    icon = Icons.Rounded.PushPin,
+                    contentDescription = if (isPinned) "Unpin ${playlist.name}" else "Pin ${playlist.name} to Quick Access",
+                    onClick = { onTogglePinPlaylist(playlist, count) },
+                    size = 48.dp,
+                    iconSize = 19.dp,
+                    tint = if (isPinned) WarmGold else TextSecondary,
+                    accentStart = if (isPinned) WarmGold else IceCyan.copy(alpha = 0.55f),
+                    accentEnd = if (isPinned) MoltenAmber else IndigoGlass,
+                    isActive = isPinned,
+                    soundCue = KronoSoundCue.TOGGLE,
+                    modifier = Modifier.testTag("playlist_pin_${playlist.id}"),
+                  )
+                  GlassBubbleButton(
                     icon = Icons.Rounded.Delete,
                     contentDescription = "Delete playlist",
                     onClick = { deletePlaylistTarget = playlist },
@@ -314,6 +354,7 @@ fun AudioHubScreen(
                     tint = NeonRed,
                     accentStart = NeonRed,
                     accentEnd = MoltenAmber,
+                    soundCue = KronoSoundCue.DESTRUCTIVE,
                   )
                 }
               }
@@ -322,12 +363,62 @@ fun AudioHubScreen(
         }
       }
     } else {
-      // Active Playlist View with Local-First Drag-and-Drop Reordering + Overflow Menu
+      // Active Playlist View with True LazyListState Drag-and-Drop Reordering + Auto-Scroll
       var localOrder by remember(activePlaylistTracks) { mutableStateOf(activePlaylistTracks) }
       var draggedIndex by remember { mutableStateOf<Int?>(null) }
       var dragOffsetY by remember { mutableFloatStateOf(0f) }
-      val rowHeightPx = with(LocalDensity.current) { 78.dp.toPx() }
+      val playlistListState = rememberLazyListState()
       val latestOrder by rememberUpdatedState(localOrder)
+
+      fun stepSwapIfNeeded() {
+        val cur = draggedIndex ?: return
+        val visible = playlistListState.layoutInfo.visibleItemsInfo
+        val curInfo = visible.firstOrNull { it.index == cur } ?: return
+        val draggedCenter = curInfo.offset + curInfo.size / 2f + dragOffsetY
+        val targetInfo =
+          visible.firstOrNull { candidate ->
+            if (candidate.index == cur) return@firstOrNull false
+            val cTop = candidate.offset.toFloat()
+            val cBot = (candidate.offset + candidate.size).toFloat()
+            if (candidate.index < cur) draggedCenter < (cTop + cBot) * 0.5f
+            else draggedCenter > (cTop + cBot) * 0.5f
+          }
+        if (targetInfo != null && targetInfo.index in latestOrder.indices) {
+          val mutable = latestOrder.toMutableList()
+          val moved = mutable.removeAt(cur)
+          mutable.add(targetInfo.index, moved)
+          localOrder = mutable
+          draggedIndex = targetInfo.index
+          dragOffsetY += (curInfo.offset - targetInfo.offset).toFloat()
+        }
+      }
+
+      LaunchedEffect(draggedIndex != null) {
+        while (draggedIndex != null) {
+          val cur = draggedIndex ?: break
+          val layoutInfo = playlistListState.layoutInfo
+          val curInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == cur }
+          if (curInfo != null) {
+            val topEdge = layoutInfo.viewportStartOffset + 84f
+            val botEdge = layoutInfo.viewportEndOffset - 84f
+            val curTop = curInfo.offset + dragOffsetY
+            val curBot = curTop + curInfo.size
+            val scrollDelta =
+              when {
+                curTop < topEdge -> -14f
+                curBot > botEdge -> 14f
+                else -> 0f
+              }
+            if (scrollDelta != 0f) {
+              val consumed = playlistListState.scrollBy(scrollDelta)
+              if (consumed != 0f) {
+                stepSwapIfNeeded()
+              }
+            }
+          }
+          delay(16L)
+        }
+      }
 
       if (localOrder.isEmpty()) {
         AudioEmptyGlassState(
@@ -337,6 +428,7 @@ fun AudioHubScreen(
         )
       } else {
         LazyColumn(
+          state = playlistListState,
           modifier = Modifier.fillMaxSize(),
           contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = navBottom + 36.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -344,7 +436,8 @@ fun AudioHubScreen(
           itemsIndexed(localOrder, key = { _, t -> t.id }) { index, pTrack ->
             val isDragging = draggedIndex == index
             val audioTrack =
-              allTracks.find { it.path == pTrack.filePath || it.contentUri == pTrack.filePath }
+              trackByPath[pTrack.filePath]
+                ?: trackByUri[pTrack.filePath]
                 ?: AudioTrackItem(
                   path = pTrack.filePath,
                   title = pTrack.title,
@@ -359,8 +452,12 @@ fun AudioHubScreen(
             GlassCard(
               modifier =
                 Modifier.fillMaxWidth()
-                  .zIndex(if (isDragging) 1f else 0f)
-                  .offset { IntOffset(0, if (isDragging) dragOffsetY.roundToInt() else 0) },
+                  .zIndex(if (isDragging) 2f else 0f)
+                  .graphicsLayer {
+                    translationY = if (isDragging) dragOffsetY else 0f
+                    scaleX = if (isDragging) 1.02f else 1f
+                    scaleY = if (isDragging) 1.02f else 1f
+                  },
               cornerRadius = 18.dp,
               borderAccentStart = if (isDragging) WarmAmber else NeonCyan.copy(alpha = 0.45f),
               borderAccentEnd = if (isDragging) NeonCyan else WarmAmber.copy(alpha = 0.35f),
@@ -372,12 +469,13 @@ fun AudioHubScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
               ) {
-                // Drag Handle (local state updated smoothly; Room persisted once on onDragEnd)
+                // Immediate Drag Handle (real item bounds + edge auto-scroll; Room persisted on drop)
                 Box(
                   modifier =
                     Modifier.size(48.dp)
+                      .testTag("playlist_drag_handle_$index")
                       .pointerInput(activePlaylistId, pTrack.id) {
-                        detectDragGesturesAfterLongPress(
+                        detectDragGestures(
                           onDragStart = {
                             draggedIndex = latestOrder.indexOfFirst { it.id == pTrack.id }.takeIf { it >= 0 }
                             dragOffsetY = 0f
@@ -395,17 +493,7 @@ fun AudioHubScreen(
                           onDrag = { change, dragAmount ->
                             change.consume()
                             dragOffsetY += dragAmount.y
-                            val cur = draggedIndex ?: return@detectDragGesturesAfterLongPress
-                            val shift = (dragOffsetY / rowHeightPx).toInt()
-                            val target = (cur + shift).coerceIn(0, latestOrder.lastIndex)
-                            if (target != cur) {
-                              val mutable = latestOrder.toMutableList()
-                              val moved = mutable.removeAt(cur)
-                              mutable.add(target, moved)
-                              localOrder = mutable
-                              draggedIndex = target
-                              dragOffsetY -= (target - cur) * rowHeightPx
-                            }
+                            stepSwapIfNeeded()
                           },
                         )
                       },
@@ -422,7 +510,7 @@ fun AudioHubScreen(
                 Text(
                   text = "${index + 1}",
                   style = MaterialTheme.typography.labelLarge,
-                  color = WarmAmber,
+                  color = WarmGold,
                 )
 
                 MiniVinylBadge(size = 38.dp)
@@ -444,17 +532,10 @@ fun AudioHubScreen(
                     accentEnd = DeepSapphire,
                     modifier = Modifier.testTag("playlist_track_menu_$index"),
                   )
-                  DropdownMenu(
+                  ClayDropdownMenu(
                     expanded = showTrackMenu,
                     onDismissRequest = { showTrackMenu = false },
-                    shape = RoundedCornerShape(18.dp),
-                    containerColor = GlassSurfaceDark,
-                    modifier =
-                      Modifier.border(
-                        1.4.dp,
-                        Brush.linearGradient(listOf(FrostedPearl.copy(alpha = 0.72f), IceCyan.copy(alpha = 0.65f), WarmGold.copy(alpha = 0.5f))),
-                        RoundedCornerShape(18.dp),
-                      ),
+                    borderAccent = IceCyan,
                   ) {
                     if (index > 0) {
                       DropdownMenuItem(
@@ -626,31 +707,35 @@ fun MiniVinylBadge(size: androidx.compose.ui.unit.Dp = 44.dp) {
     androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
       val center = Offset(this.size.width / 2f, this.size.height / 2f)
       val outerR = this.size.minDimension * 0.44f
-      // Floating shadow underneath vinyl orb
+      // Floating luminous shadow underneath vinyl orb
       drawCircle(
-        color = Color.Black.copy(alpha = 0.65f),
+        color = GlassShadowDeep.copy(alpha = 0.56f),
         radius = outerR * 1.05f,
         center = Offset(center.x, center.y + 2.5.dp.toPx()),
       )
       drawCircle(
         brush =
           Brush.linearGradient(
-            listOf(IceCyan.copy(alpha = 0.48f), WarmGold.copy(alpha = 0.48f))
+            listOf(IceCyan.copy(alpha = 0.52f), WarmGold.copy(alpha = 0.52f))
           ),
         radius = outerR,
         center = center,
         style = Stroke(width = 4.dp.toPx()),
       )
       drawCircle(
-        brush = Brush.linearGradient(listOf(FrostedPearl.copy(alpha = 0.72f), IceCyan, WarmGold)),
+        brush = Brush.linearGradient(listOf(FrostedPearl.copy(alpha = 0.78f), IceCyan, WarmGold)),
         radius = outerR,
         center = center,
         style = Stroke(width = 1.8.dp.toPx()),
       )
-      drawCircle(color = Color(0xFF102430), radius = outerR * 0.78f, center = center)
-      drawCircle(color = Color(0xFF42331E), radius = outerR * 0.34f, center = center)
+      drawCircle(
+        brush = Brush.radialGradient(listOf(GlassSurfaceBase, IndigoGlass.copy(alpha = 0.72f))),
+        radius = outerR * 0.78f,
+        center = center,
+      )
+      drawCircle(color = WarmAmberDeep.copy(alpha = 0.65f), radius = outerR * 0.34f, center = center)
       drawCircle(color = WarmGold, radius = outerR * 0.14f, center = center)
-      // Specular glass crescent glint across top-left
+      // Soft matte clay specular highlight arc across top-left
       drawArc(
         color = FrostedPearl.copy(alpha = 0.48f),
         startAngle = 200f,
@@ -674,7 +759,7 @@ private fun CreatePlaylistDialog(
   var selectedPaths by remember { mutableStateOf(allTracks.take(2).map { it.path }.toSet()) }
 
   Dialog(onDismissRequest = onDismiss) {
-    GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 24.dp, fillAlphaTop = 0.22f, fillAlphaBottom = 0.1f) {
+    GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 28.dp, fillAlphaTop = 0.22f, fillAlphaBottom = 0.1f) {
       Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("New Custom Playlist", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
         OutlinedTextField(
@@ -682,29 +767,48 @@ private fun CreatePlaylistDialog(
           onValueChange = { name = it },
           label = { Text("Playlist Name") },
           singleLine = true,
-          shape = RoundedCornerShape(14.dp),
-          colors =
-            OutlinedTextFieldDefaults.colors(
-              focusedBorderColor = WarmAmber,
-              unfocusedBorderColor = IceCyan.copy(alpha = 0.45f),
-              focusedContainerColor = WarmGold.copy(alpha = 0.10f),
-              unfocusedContainerColor = FrostedPearl.copy(alpha = 0.06f),
-              focusedTextColor = TextPrimary,
-              unfocusedTextColor = TextPrimary,
-              focusedLabelColor = WarmGold,
-              unfocusedLabelColor = TextSecondary,
-              cursorColor = WarmGold,
-            ),
+          shape = RoundedCornerShape(18.dp),
+          colors = clayOutlinedTextFieldColors(focusedAccent = WarmGold),
           modifier = Modifier.fillMaxWidth(),
         )
-        Text("Select Tracks", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = "Select Tracks (${selectedPaths.size}/${allTracks.size})",
+            style = MaterialTheme.typography.labelLarge,
+            color = TextSecondary,
+          )
+          if (allTracks.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+              GlassChip(
+                label = "Select All",
+                selected = selectedPaths.size == allTracks.size,
+                onClick = { selectedPaths = allTracks.map { it.path }.toSet() },
+                accentColor = IceCyan,
+                modifier = Modifier.testTag("playlist_create_select_all"),
+              )
+              if (selectedPaths.isNotEmpty()) {
+                GlassChip(
+                  label = "Clear",
+                  selected = false,
+                  onClick = { selectedPaths = emptySet() },
+                  accentColor = WarmGold,
+                  modifier = Modifier.testTag("playlist_create_clear"),
+                )
+              }
+            }
+          }
+        }
         LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
           itemsIndexed(allTracks, key = { idx, t -> "${t.path}_$idx" }) { _, track ->
             val checked = track.path in selectedPaths
             Row(
               modifier =
                 Modifier.fillMaxWidth()
-                  .clip(RoundedCornerShape(10.dp))
+                  .clip(RoundedCornerShape(14.dp))
                   .clickable {
                     selectedPaths = if (checked) selectedPaths - track.path else selectedPaths + track.path
                   }

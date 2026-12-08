@@ -1,5 +1,10 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.util.LruCache
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -19,6 +24,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -28,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,22 +42,28 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import com.example.ui.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
-import com.example.ui.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextFieldColors
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,38 +74,50 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import android.net.Uri
-import com.example.R
+import coil.request.ImageRequest
+import com.example.model.ChronoContextFocus
+import com.example.model.ChronoMoodMode
+import com.example.model.ChronoMoodPhase
 import com.example.model.FileKind
 import com.example.model.KronoFileItem
-import com.example.ui.theme.AbyssalTeal
+import com.example.ui.icons.filled.Folder
+import com.example.ui.icons.outlined.Folder
+import com.example.ui.icons.rounded.CalendarMonth
+import com.example.ui.theme.ActiveAccentCyan
+import com.example.ui.theme.BackdropBottom
+import com.example.ui.theme.BackdropMid
+import com.example.ui.theme.BackdropTop
+import com.example.ui.theme.ClayRecessedWell
+import com.example.ui.theme.CrystalHighlight
+import com.example.ui.theme.CyanGlass
 import com.example.ui.theme.DeepSapphire
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.FrostedPearl
-import com.example.ui.theme.GlassBorderAmber
 import com.example.ui.theme.GlassBorderCyan
+import com.example.ui.theme.GlassLowerDepth
 import com.example.ui.theme.GlassShadowDeep
-import com.example.ui.theme.GlassSlateBottom
-import com.example.ui.theme.GlassSlateMid
-import com.example.ui.theme.GlassSlateTop
+import com.example.ui.theme.GlassSpecularHighlight
+import com.example.ui.theme.GlassSurfaceBase
 import com.example.ui.theme.IceCyan
+import com.example.ui.theme.IndigoGlass
 import com.example.ui.theme.LiquidEmerald
 import com.example.ui.theme.MoltenAmber
-import com.example.ui.theme.ObsidianBg
-import com.example.ui.theme.ObsidianDeep
-import com.example.ui.theme.ObsidianSurface
+import com.example.ui.theme.NeonRed
+import com.example.ui.theme.NeonVioletSoft
 import com.example.ui.theme.PrismaticViolet
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
@@ -102,102 +127,139 @@ import com.example.ui.theme.WarmGold
 import com.example.util.FormatUtils
 import com.example.util.KronoSoundCue
 import com.example.util.LocalKronoSound
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Calendar
 
 enum class BottomNavTab(val label: String, val tag: String) {
   HOME("Home", "nav_home"),
   ALL_FILES("All Files", "nav_all_files"),
+  CALENDAR("Calendar", "nav_calendar"),
   SEARCH("Search", "nav_search"),
   VAULT("Vault", "nav_vault"),
 }
 
 /**
- * High-contrast Emerald & Abyssal-Teal Liquid Wave + Caustic Light-Streak fluid backdrop
- * across all screens, framed with subtle edge readability vignetting and ambient caustic glows.
+ * Clean, modern Claymorphism pastel backdrop with soft alabaster-periwinkle depth
+ * and faint pastel ambient clay glows so elevated matte clay cards pop effortlessly.
  */
 @Composable
 fun KronoObsidianBackdrop(
   modifier: Modifier = Modifier,
-  cyanIntensity: Float = 0.28f,
-  violetIntensity: Float = 0.14f,
-  amberIntensity: Float = 0.16f,
+  cyanIntensity: Float = 0.22f,
+  violetIntensity: Float = 0.18f,
+  amberIntensity: Float = 0.14f,
+  chronoMoodMode: ChronoMoodMode = ChronoMoodMode.AUTO,
+  contextFocus: ChronoContextFocus = ChronoContextFocus.GENERAL,
   content: @Composable BoxScope.() -> Unit,
 ) {
+  val currentHour = remember { Calendar.getInstance().get(Calendar.HOUR_OF_DAY) }
+  val moodPhase = remember(chronoMoodMode, currentHour) { chronoMoodMode.resolvePhase(currentHour) }
+
+  val moodPrimaryGlow by animateColorAsState(
+    targetValue =
+      when (contextFocus) {
+        ChronoContextFocus.VAULT -> PrismaticViolet
+        ChronoContextFocus.CLEANUP -> WarmAmber
+        ChronoContextFocus.CALENDAR -> LiquidEmerald
+        ChronoContextFocus.DOCS -> DeepSapphire
+        ChronoContextFocus.MEDIA -> IceCyan
+        ChronoContextFocus.GENERAL ->
+          when (moodPhase) {
+            ChronoMoodPhase.MORNING -> WarmGold
+            ChronoMoodPhase.AFTERNOON -> IceCyan
+            ChronoMoodPhase.EVENING -> MoltenAmber
+            ChronoMoodPhase.NIGHT -> IndigoGlass
+          }
+      },
+    animationSpec = tween(420),
+    label = "mood_primary_glow",
+  )
+
+  val moodSecondaryGlow by animateColorAsState(
+    targetValue =
+      when (moodPhase) {
+        ChronoMoodPhase.MORNING -> ElectricBlue
+        ChronoMoodPhase.AFTERNOON -> LiquidEmerald
+        ChronoMoodPhase.EVENING -> PrismaticViolet
+        ChronoMoodPhase.NIGHT -> IceCyan
+      },
+    animationSpec = tween(420),
+    label = "mood_secondary_glow",
+  )
+
+  val backdropTopTint by animateColorAsState(
+    targetValue =
+      when (moodPhase) {
+        ChronoMoodPhase.MORNING -> Color(0xFFF3EFEA)
+        ChronoMoodPhase.AFTERNOON -> BackdropTop
+        ChronoMoodPhase.EVENING -> Color(0xFFEEEBF6)
+        ChronoMoodPhase.NIGHT -> Color(0xFFE3E8F6)
+      },
+    animationSpec = tween(420),
+    label = "mood_top_tint",
+  )
+
   Box(
     modifier =
       modifier
         .fillMaxSize()
-        .background(ObsidianBg),
+        .background(
+          Brush.linearGradient(
+            colors = listOf(backdropTopTint, BackdropMid, BackdropBottom),
+            start = Offset.Zero,
+            end = Offset(1080f, 2400f),
+          )
+        ),
   ) {
-    Image(
-      painter = painterResource(id = R.drawable.img_luminous_liquid_bg_1795589225319),
-      contentDescription = null,
-      contentScale = ContentScale.Crop,
-      modifier = Modifier.fillMaxSize(),
-    )
     Canvas(modifier = Modifier.fillMaxSize()) {
       val w = size.width
       val h = size.height
-      // Gentle abyssal-teal framing for sharp white text legibility without dimming mid-screen liquid caustics
-      drawRect(
-        brush =
-          Brush.verticalGradient(
-            colors =
-              listOf(
-                Color(0xFF041820).copy(alpha = 0.26f),
-                Color(0xFF041C24).copy(alpha = 0.08f),
-                Color(0xFF041A22).copy(alpha = 0.10f),
-                Color(0xFF04141C).copy(alpha = 0.30f),
-              ),
-          )
-      )
-      // Luminous emerald-cyan upper caustic reinforcement
+      // Chrono-Adaptive primary clay atmosphere orb upper-left
       drawCircle(
         brush =
           Brush.radialGradient(
             colors =
               listOf(
-                LiquidEmerald.copy(alpha = cyanIntensity * 0.52f),
-                IceCyan.copy(alpha = cyanIntensity * 0.34f),
+                moodPrimaryGlow.copy(alpha = (cyanIntensity * 0.30f).coerceIn(0.04f, 0.16f)),
                 Color.Transparent,
               ),
-            center = Offset(w * 0.20f, h * 0.22f),
+            center = Offset(w * 0.14f, h * 0.14f),
             radius = size.maxDimension * 0.54f,
           ),
         radius = size.maxDimension * 0.54f,
-        center = Offset(w * 0.20f, h * 0.22f),
+        center = Offset(w * 0.14f, h * 0.14f),
       )
-      // Prismatic Violet & Electric Blue upper-right shimmer
+      // Chrono-Adaptive secondary pastel cloud upper-right
       drawCircle(
         brush =
           Brush.radialGradient(
             colors =
               listOf(
-                PrismaticViolet.copy(alpha = violetIntensity * 0.85f),
-                ElectricBlue.copy(alpha = violetIntensity * 0.52f),
+                moodSecondaryGlow.copy(alpha = (violetIntensity * 0.28f).coerceIn(0.03f, 0.14f)),
                 Color.Transparent,
               ),
-            center = Offset(w * 0.86f, h * 0.24f),
-            radius = size.maxDimension * 0.44f,
+            center = Offset(w * 0.88f, h * 0.22f),
+            radius = size.maxDimension * 0.48f,
           ),
-        radius = size.maxDimension * 0.44f,
-        center = Offset(w * 0.86f, h * 0.24f),
+        radius = size.maxDimension * 0.48f,
+        center = Offset(w * 0.88f, h * 0.22f),
       )
-      // Molten Amber lower-right caustic glow
+      // Soft warm cream-amber mist lower-right
       drawCircle(
         brush =
           Brush.radialGradient(
             colors =
               listOf(
-                MoltenAmber.copy(alpha = amberIntensity * 0.72f),
-                WarmGold.copy(alpha = amberIntensity * 0.30f),
+                MoltenAmber.copy(alpha = (amberIntensity * 0.24f).coerceIn(0.02f, 0.12f)),
                 Color.Transparent,
               ),
-            center = Offset(w * 0.84f, h * 0.82f),
-            radius = size.maxDimension * 0.44f,
+            center = Offset(w * 0.82f, h * 0.84f),
+            radius = size.maxDimension * 0.46f,
           ),
-        radius = size.maxDimension * 0.44f,
-        center = Offset(w * 0.84f, h * 0.82f),
+        radius = size.maxDimension * 0.46f,
+        center = Offset(w * 0.82f, h * 0.84f),
       )
     }
     content()
@@ -205,15 +267,18 @@ fun KronoObsidianBackdrop(
 }
 
 /**
- * Multi-layered 3D Liquid Glass surface with soft floating drop shadow, translucent depth fill,
- * inner top-left Frosted Pearl specular highlight, prismatic rim refraction, and gentle press feedback.
+ * Tactile 3D Claymorphism Inflated Surface:
+ * - Soft cool outer drop shadow (down-right) + faint white outer lift (top-left)
+ * - Pillowy matte clay gradient with delicate pastel tinting
+ * - Crisp top-left inner highlight + soft bottom-right inner clay depth shadow
+ * - Generous rounded corners & responsive spring compression on press
  */
 @Composable
 fun GlassCard(
   modifier: Modifier = Modifier,
-  cornerRadius: Dp = 20.dp,
+  cornerRadius: Dp = 24.dp,
   borderAccentStart: Color = GlassBorderCyan,
-  borderAccentEnd: Color = GlassBorderAmber,
+  borderAccentEnd: Color = PrismaticViolet,
   fillAlphaTop: Float = 0.28f,
   fillAlphaBottom: Float = 0.16f,
   elevationShadowAlpha: Float = 0.52f,
@@ -222,43 +287,46 @@ fun GlassCard(
   content: @Composable BoxScope.() -> Unit,
 ) {
   val playSound = LocalKronoSound.current
-  val shape = RoundedCornerShape(cornerRadius)
+  val effectiveRadius = if (cornerRadius < 18.dp) cornerRadius else cornerRadius
+  val shape = RoundedCornerShape(effectiveRadius)
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
   val pressScale by animateFloatAsState(
     targetValue = if (onClick != null && isPressed) 0.975f else 1f,
-    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-    label = "glass_card_scale",
+    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh),
+    label = "clay_card_scale",
   )
-  val pressBoost by animateFloatAsState(
+  val pressDepth by animateFloatAsState(
     targetValue = if (onClick != null && isPressed) 1f else 0f,
-    animationSpec = tween(140),
-    label = "glass_card_boost",
+    animationSpec = tween(80),
+    label = "clay_card_depth",
   )
 
-  val borderBrush =
-    Brush.linearGradient(
-      colors =
-        listOf(
-          FrostedPearl.copy(alpha = 0.86f + 0.14f * pressBoost),
-          borderAccentStart.copy(alpha = 0.96f),
-          LiquidEmerald.copy(alpha = 0.58f),
-          borderAccentEnd.copy(alpha = 0.92f),
-        ),
-      start = Offset.Zero,
-      end = Offset(900f, 900f),
-    )
+  val tintMixStart = (fillAlphaTop * 0.14f).coerceIn(0.02f, 0.12f)
+  val tintMixEnd = (fillAlphaBottom * 0.14f).coerceIn(0.02f, 0.10f)
 
   val fillBrush =
     Brush.linearGradient(
       colors =
         listOf(
-          GlassSlateTop.copy(alpha = (fillAlphaTop * 0.92f + 0.08f * pressBoost).coerceIn(0.16f, 0.42f)),
-          GlassSlateMid.copy(alpha = (fillAlphaTop * 0.58f).coerceIn(0.10f, 0.28f)),
-          GlassSlateBottom.copy(alpha = (fillAlphaBottom + 0.10f).coerceIn(0.16f, 0.38f)),
+          GlassSpecularHighlight,
+          GlassSurfaceBase,
+          GlassLowerDepth.copy(alpha = 0.72f),
         ),
       start = Offset.Zero,
-      end = Offset(650f, 950f),
+      end = Offset(900f, 900f),
+    )
+
+  val rimBrush =
+    Brush.linearGradient(
+      colors =
+        listOf(
+          Color.White.copy(alpha = 0.96f),
+          borderAccentStart.copy(alpha = 0.24f),
+          GlassShadowDeep.copy(alpha = 0.22f),
+        ),
+      start = Offset.Zero,
+      end = Offset(800f, 800f),
     )
 
   Box(
@@ -269,113 +337,87 @@ fun GlassCard(
           scaleY = pressScale
         }
         .drawBehind {
-          val cr = cornerRadius.toPx()
-          // 1. Floating drop shadow beneath the glass card
+          val cr = effectiveRadius.toPx()
+          val shadowMult = 1f - 0.35f * pressDepth
+          val yOff = 6.dp.toPx() * shadowMult
+          val xOff = 2.dp.toPx() * shadowMult
+          val shadowAlpha = (elevationShadowAlpha * 0.56f).coerceIn(0.18f, 0.42f)
+
+          // 1. Top-left soft white clay ambient lift
           drawRoundRect(
-            brush =
-              Brush.verticalGradient(
-                listOf(
-                  GlassShadowDeep.copy(alpha = elevationShadowAlpha * 0.38f),
-                  GlassShadowDeep.copy(alpha = elevationShadowAlpha * 0.85f),
-                )
-              ),
-            topLeft = Offset(0f, 6.dp.toPx() * (1f - 0.3f * pressBoost)),
-            size = Size(size.width, size.height + 2.dp.toPx()),
+            color = Color.White.copy(alpha = 0.72f * shadowMult),
+            topLeft = Offset(-2.dp.toPx(), -2.dp.toPx()),
+            size = size,
+            cornerRadius = CornerRadius(cr, cr),
+          )
+          // 2. Soft diffused lower-right outer clay drop shadow
+          drawRoundRect(
+            color = GlassShadowDeep.copy(alpha = shadowAlpha * 0.42f),
+            topLeft = Offset(xOff + 1.5.dp.toPx(), yOff + 2.dp.toPx()),
+            size = size,
             cornerRadius = CornerRadius(cr + 2.dp.toPx(), cr + 2.dp.toPx()),
           )
-          // 2. Outer thick prismatic refraction halo
           drawRoundRect(
-            brush =
-              Brush.linearGradient(
-                listOf(
-                  FrostedPearl.copy(alpha = 0.14f + 0.08f * pressBoost),
-                  borderAccentStart.copy(alpha = 0.24f + 0.08f * pressBoost),
-                  borderAccentEnd.copy(alpha = 0.20f + 0.08f * pressBoost),
-                )
-              ),
-            cornerRadius = CornerRadius(cr + 3.dp.toPx(), cr + 3.dp.toPx()),
-            style = Stroke(width = 5.5.dp.toPx()),
+            color = GlassShadowDeep.copy(alpha = shadowAlpha * 0.72f),
+            topLeft = Offset(xOff, yOff),
+            size = size,
+            cornerRadius = CornerRadius(cr, cr),
           )
         }
         .clip(shape)
-        .background(Color(0x9E061A22))
         .background(fillBrush)
         .drawBehind {
-          // 3. Inner beveled glass wall & top Frosted Pearl specular sheen
-          val cr = cornerRadius.toPx().coerceAtMost(size.minDimension / 2f)
-          // Thick translucent inner glass bezel ring (refractive rim thickness)
+          val cr = effectiveRadius.toPx().coerceAtMost(size.minDimension / 2f)
+          // Subtle pastel surface tint wash
           drawRoundRect(
             brush =
               Brush.linearGradient(
-                listOf(
-                  FrostedPearl.copy(alpha = 0.22f + 0.10f * pressBoost),
-                  borderAccentStart.copy(alpha = 0.14f),
-                  Color.Transparent,
-                  borderAccentEnd.copy(alpha = 0.16f),
-                )
-              ),
-            topLeft = Offset(2.dp.toPx(), 2.dp.toPx()),
-            size = Size((size.width - 4.dp.toPx()).coerceAtLeast(1f), (size.height - 4.dp.toPx()).coerceAtLeast(1f)),
-            cornerRadius = CornerRadius((cr - 2.dp.toPx()).coerceAtLeast(4f), (cr - 2.dp.toPx()).coerceAtLeast(4f)),
-            style = Stroke(width = 3.6.dp.toPx()),
-          )
-          drawRoundRect(
-            brush =
-              Brush.verticalGradient(
                 colors =
                   listOf(
-                    FrostedPearl.copy(alpha = 0.15f + 0.08f * pressBoost),
-                    FrostedPearl.copy(alpha = 0.04f),
+                    borderAccentStart.copy(alpha = tintMixStart),
                     Color.Transparent,
-                  ),
-                startY = 0f,
-                endY = size.height * 0.26f,
+                    borderAccentEnd.copy(alpha = tintMixEnd),
+                  )
               ),
             cornerRadius = CornerRadius(cr, cr),
           )
-          // Subtle inner bottom caustic tint
+          // Inner bottom-right soft shaded clay cushion
           drawRoundRect(
             brush =
               Brush.linearGradient(
                 colors =
                   listOf(
                     Color.Transparent,
-                    borderAccentEnd.copy(alpha = 0.08f + 0.06f * pressBoost),
+                    GlassShadowDeep.copy(alpha = 0.22f + 0.08f * pressDepth),
                   ),
-                start = Offset(0f, size.height * 0.58f),
+                start = Offset(size.width * 0.25f, size.height * 0.25f),
                 end = Offset(size.width, size.height),
               ),
-            cornerRadius = CornerRadius(cr, cr),
+            topLeft = Offset(2.dp.toPx(), 2.dp.toPx()),
+            size = Size((size.width - 3.dp.toPx()).coerceAtLeast(1f), (size.height - 3.dp.toPx()).coerceAtLeast(1f)),
+            cornerRadius = CornerRadius((cr - 2.dp.toPx()).coerceAtLeast(4f), (cr - 2.dp.toPx()).coerceAtLeast(4f)),
+            style = Stroke(width = 4.5.dp.toPx()),
           )
-          // Thick beveled top-left Frosted Pearl + Cyan corner meniscus highlight
-          val arcBox = (cr * 2f).coerceAtLeast(16.dp.toPx())
-          drawArc(
+          // Inner top-left fluffy white clay pillow highlight
+          drawRoundRect(
             brush =
               Brush.linearGradient(
-                listOf(FrostedPearl.copy(alpha = 0.90f + 0.10f * pressBoost), borderAccentStart.copy(alpha = 0.85f))
+                colors =
+                  listOf(
+                    Color.White.copy(alpha = 0.96f),
+                    Color.White.copy(alpha = 0.28f),
+                    Color.Transparent,
+                  ),
+                start = Offset.Zero,
+                end = Offset(size.width * 0.65f, size.height * 0.65f),
               ),
-            startAngle = 180f,
-            sweepAngle = 90f,
-            useCenter = false,
-            topLeft = Offset(2.2.dp.toPx(), 2.2.dp.toPx()),
-            size = Size(arcBox, arcBox),
-            style = Stroke(width = 3.0.dp.toPx(), cap = StrokeCap.Round),
-          )
-          // Bottom-right exit-light bevel arc
-          drawArc(
-            brush =
-              Brush.linearGradient(
-                listOf(borderAccentEnd.copy(alpha = 0.68f), FrostedPearl.copy(alpha = 0.72f))
-              ),
-            startAngle = 0f,
-            sweepAngle = 90f,
-            useCenter = false,
-            topLeft = Offset(size.width - arcBox - 2.2.dp.toPx(), size.height - arcBox - 2.2.dp.toPx()),
-            size = Size(arcBox, arcBox),
-            style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round),
+            topLeft = Offset(1.8.dp.toPx(), 1.8.dp.toPx()),
+            size = Size((size.width - 3.6.dp.toPx()).coerceAtLeast(1f), (size.height - 3.6.dp.toPx()).coerceAtLeast(1f)),
+            cornerRadius = CornerRadius((cr - 1.8.dp.toPx()).coerceAtLeast(4f), (cr - 1.8.dp.toPx()).coerceAtLeast(4f)),
+            style = Stroke(width = 3.2.dp.toPx()),
           )
         }
-        .border(width = 1.5.dp, brush = borderBrush, shape = shape)
+        .border(width = 1.dp, brush = rimBrush, shape = shape)
         .then(
           if (onClick != null) {
             Modifier.clickable(
@@ -393,9 +435,8 @@ fun GlassCard(
 }
 
 /**
- * 3D Liquid Glass Orb Button:
- * Floating drop shadow + convex off-center translucent dome + Frosted Pearl top-left specular crescent +
- * bottom-right caustic edge bounce + prismatic rim refraction + spring press feedback.
+ * Tactile 3D Clay Pebble Orb Button:
+ * Soft inflated spherical clay puck with outer shadow, inner top-left highlight & bottom-right shading.
  */
 @Composable
 fun GlassBubbleButton(
@@ -416,25 +457,34 @@ fun GlassBubbleButton(
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
   val pressScale by animateFloatAsState(
-    targetValue = if (isPressed) 0.91f else 1f,
-    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
-    label = "orb_scale",
+    targetValue = if (isPressed) 0.92f else 1f,
+    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh),
+    label = "clay_orb_scale",
   )
-  val pressHighlight by animateFloatAsState(
+  val pressDepth by animateFloatAsState(
     targetValue = if (isPressed) 1f else 0f,
-    animationSpec = tween(120),
-    label = "orb_highlight",
+    animationSpec = tween(80),
+    label = "clay_orb_depth",
   )
+
+  // Guarantee icon legibility if any caller passes white tint on a light clay surface
+  val resolvedTint =
+    if (!isActive && (tint == FrostedPearl || tint == Color.White)) {
+      if (accentStart != FrostedPearl && accentStart != Color.White) accentStart else TextPrimary
+    } else if (isActive && (tint == TextPrimary || tint == TextSecondary)) {
+      Color.White
+    } else {
+      tint
+    }
 
   val rimBrush =
     Brush.linearGradient(
       colors =
-        listOf(
-          FrostedPearl.copy(alpha = if (isActive) 0.85f else 0.58f),
-          accentStart.copy(alpha = if (isActive) 0.96f else 0.78f),
-          PrismaticViolet.copy(alpha = 0.45f),
-          accentEnd.copy(alpha = if (isActive) 0.96f else 0.76f),
-        ),
+        if (isActive) {
+          listOf(Color.White.copy(alpha = 0.72f), accentStart, accentEnd)
+        } else {
+          listOf(Color.White, GlassShadowDeep.copy(alpha = 0.24f))
+        },
       start = Offset.Zero,
       end = Offset(180f, 180f),
     )
@@ -451,141 +501,61 @@ fun GlassBubbleButton(
         .drawBehind {
           val radius = this.size.minDimension / 2f
           val center = Offset(this.size.width / 2f, this.size.height / 2f)
-          // 1. Floating soft drop shadow offset slightly downward
+          val lift = 1f - 0.35f * pressDepth
+          // White top-left outer halo
           drawCircle(
-            brush =
-              Brush.radialGradient(
-                colors =
-                  listOf(
-                    Color.Black.copy(alpha = 0.82f),
-                    Color.Black.copy(alpha = 0.38f),
-                    Color.Transparent,
-                  ),
-                center = Offset(center.x, center.y + 4.5.dp.toPx() * (1f - 0.35f * pressHighlight)),
-                radius = radius * 1.24f,
-              ),
-            radius = radius * 1.24f,
-            center = Offset(center.x, center.y + 4.5.dp.toPx() * (1f - 0.35f * pressHighlight)),
+            color = Color.White.copy(alpha = 0.72f * lift),
+            radius = radius,
+            center = Offset(center.x - 1.5.dp.toPx(), center.y - 1.5.dp.toPx()),
           )
-          // 2. Ambient luminous caustic halo
+          // Soft drop shadow beneath clay puck
           drawCircle(
-            brush =
-              Brush.radialGradient(
-                colors =
-                  listOf(
-                    accentStart.copy(alpha = (if (isActive) 0.36f else 0.18f) + 0.12f * pressHighlight),
-                    accentEnd.copy(alpha = (if (isActive) 0.22f else 0.10f) + 0.08f * pressHighlight),
-                    Color.Transparent,
-                  ),
-                center = center,
-                radius = radius * 1.32f,
-              ),
-            radius = radius * 1.32f,
-            center = center,
+            color = (if (isActive) accentStart else GlassShadowDeep).copy(alpha = if (isActive) 0.34f else 0.36f * lift),
+            radius = radius * 1.03f,
+            center = Offset(center.x + 1.5.dp.toPx() * lift, center.y + 4.dp.toPx() * lift),
           )
         }
         .clip(CircleShape)
-        .background(Color(0xFF0A2B36).copy(alpha = 0.28f))
-        .drawBehind {
-          val r = this.size.minDimension / 2f
-          val center = Offset(this.size.width / 2f, this.size.height / 2f)
-          val specCenter = Offset(this.size.width * 0.33f, this.size.height * 0.28f)
-
-          // 3. Convex 3D Liquid Glass dome radial fill (luminous translucent crystal)
-          drawCircle(
-            brush =
-              Brush.radialGradient(
-                colors =
-                  if (isActive) {
-                    listOf(
-                      FrostedPearl.copy(alpha = 0.42f + 0.14f * pressHighlight),
-                      accentStart.copy(alpha = 0.44f),
-                      DeepSapphire.copy(alpha = 0.48f),
-                      Color(0xFF093140).copy(alpha = 0.62f),
-                    )
-                  } else {
-                    listOf(
-                      FrostedPearl.copy(alpha = 0.32f + 0.14f * pressHighlight),
-                      accentStart.copy(alpha = 0.26f),
-                      Color(0xFF1A4B5C).copy(alpha = 0.46f),
-                      Color(0xFF092530).copy(alpha = 0.58f),
-                    )
-                  },
-                center = specCenter,
-                radius = r * 1.45f,
-              ),
-            radius = r,
-            center = center,
-          )
-
-          // 4. Inner luminous core glow when active or pressed
-          if (isActive || pressHighlight > 0.05f) {
-            drawCircle(
-              brush =
-                Brush.radialGradient(
-                  colors =
-                    listOf(
-                      accentEnd.copy(alpha = 0.24f * (if (isActive) 1f else pressHighlight)),
-                      accentStart.copy(alpha = 0.14f),
-                      Color.Transparent,
-                    ),
-                  center = Offset(this.size.width * 0.62f, this.size.height * 0.66f),
-                  radius = r * 0.95f,
-                ),
-              radius = r,
-              center = center,
+        .background(
+          if (isActive) {
+            Brush.linearGradient(
+              colors = listOf(accentStart, accentEnd),
+              start = Offset.Zero,
+              end = Offset(140f, 140f),
+            )
+          } else {
+            Brush.linearGradient(
+              colors = listOf(Color.White, GlassSurfaceBase, GlassLowerDepth),
+              start = Offset.Zero,
+              end = Offset(140f, 140f),
             )
           }
-
-          // 5. Crisp top-left Frosted Pearl glass specular meniscus arc + soft upper droplet sheen
+        )
+        .drawBehind {
+          val strokeSize = Size(this.size.width - 3.dp.toPx(), this.size.height - 3.dp.toPx())
+          val strokeTopLeft = Offset(1.5.dp.toPx(), 1.5.dp.toPx())
+          // Inner top-left cushion highlight
           drawArc(
-            brush =
-              Brush.linearGradient(
-                colors =
-                  listOf(
-                    FrostedPearl.copy(alpha = 0.68f + 0.18f * pressHighlight),
-                    FrostedPearl.copy(alpha = 0.08f),
-                  ),
-                start = Offset(0f, 0f),
-                end = Offset(this.size.width * 0.65f, this.size.height * 0.65f),
-              ),
-            startAngle = 195f,
-            sweepAngle = 92f,
+            color = Color.White.copy(alpha = if (isActive) 0.45f else 0.95f),
+            startAngle = 175f,
+            sweepAngle = 115f,
             useCenter = false,
-            style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round),
-            topLeft = Offset(3.dp.toPx(), 3.dp.toPx()),
-            size = Size(this.size.width - 6.dp.toPx(), this.size.height - 6.dp.toPx()),
+            topLeft = strokeTopLeft,
+            size = strokeSize,
+            style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round),
           )
-
-          // Soft specular pill highlight inside upper dome
-          drawOval(
-            brush =
-              Brush.verticalGradient(
-                listOf(
-                  FrostedPearl.copy(alpha = 0.26f + 0.10f * pressHighlight),
-                  Color.Transparent,
-                )
-              ),
-            topLeft = Offset(this.size.width * 0.22f, this.size.height * 0.10f),
-            size = Size(this.size.width * 0.56f, this.size.height * 0.30f),
-          )
-
-          // 6. Subtle bottom-right inner rim bounce (light exiting the glass sphere)
+          // Inner bottom-right depth shading
           drawArc(
-            color = accentEnd.copy(alpha = if (isActive) 0.55f else 0.32f),
-            startAngle = 18f,
-            sweepAngle = 72f,
+            color = GlassShadowDeep.copy(alpha = if (isActive) 0.25f else 0.28f),
+            startAngle = 10f,
+            sweepAngle = 100f,
             useCenter = false,
-            style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round),
-            topLeft = Offset(3.dp.toPx(), 3.dp.toPx()),
-            size = Size(this.size.width - 6.dp.toPx(), this.size.height - 6.dp.toPx()),
+            topLeft = strokeTopLeft,
+            size = strokeSize,
+            style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round),
           )
         }
-        .border(
-          width = if (isActive) 1.6.dp else 1.2.dp,
-          brush = rimBrush,
-          shape = CircleShape,
-        )
+        .border(width = 1.dp, brush = rimBrush, shape = CircleShape)
         .clickable(
           interactionSource = interactionSource,
           indication = LocalIndication.current,
@@ -599,7 +569,7 @@ fun GlassBubbleButton(
     Icon(
       imageVector = icon,
       contentDescription = contentDescription,
-      tint = tint,
+      tint = resolvedTint,
       modifier = Modifier.size(iconSize),
     )
     if (badgeCount > 0) {
@@ -608,26 +578,17 @@ fun GlassBubbleButton(
           Modifier.align(Alignment.TopEnd)
             .padding(2.dp)
             .size(18.dp)
-            .drawBehind {
-              drawCircle(
-                color = MoltenAmber.copy(alpha = 0.55f),
-                radius = this.size.minDimension * 0.68f,
-              )
-            }
             .clip(CircleShape)
             .background(
-              Brush.radialGradient(
-                colors = listOf(FrostedPearl.copy(alpha = 0.55f), WarmGold, MoltenAmber),
-                center = Offset(4f, 4f),
-              )
+              Brush.linearGradient(listOf(WarmAmber, NeonRed))
             )
-            .border(1.dp, FrostedPearl.copy(alpha = 0.75f), CircleShape),
+            .border(1.2.dp, Color.White, CircleShape),
         contentAlignment = Alignment.Center,
       ) {
         Text(
           text = if (badgeCount > 9) "9+" else badgeCount.toString(),
           style = MaterialTheme.typography.labelSmall,
-          color = ObsidianDeep,
+          color = Color.White,
           fontWeight = FontWeight.Bold,
         )
       }
@@ -636,8 +597,7 @@ fun GlassBubbleButton(
 }
 
 /**
- * 3D Liquid Glass Icon Vessel replacing flat tinted boxes across Category Tiles, Notifications,
- * Audio Playlists, Vault items, and Create Action Rows.
+ * Tactile 3D Pastel Clay Icon Vessel for category tiles, lists, and settings rows.
  */
 @Composable
 fun LiquidGlassIconOrb(
@@ -647,7 +607,7 @@ fun LiquidGlassIconOrb(
   modifier: Modifier = Modifier,
   boxSize: Dp = 44.dp,
   iconSize: Dp = boxSize * 0.52f,
-  cornerRadius: Dp = 14.dp,
+  cornerRadius: Dp = 16.dp,
   secondaryAccent: Color = ElectricBlue,
 ) {
   val shape = RoundedCornerShape(cornerRadius)
@@ -657,75 +617,50 @@ fun LiquidGlassIconOrb(
         .size(boxSize)
         .drawBehind {
           val cr = cornerRadius.toPx()
-          // Floating drop shadow
           drawRoundRect(
-            color = Color.Black.copy(alpha = 0.72f),
-            topLeft = Offset(0f, 3.dp.toPx()),
+            color = GlassShadowDeep.copy(alpha = 0.26f),
+            topLeft = Offset(1.dp.toPx(), 3.dp.toPx()),
             size = size,
             cornerRadius = CornerRadius(cr, cr),
           )
-          // Ambient tinted glow
-          drawRoundRect(
-            brush =
-              Brush.radialGradient(
-                listOf(accent.copy(alpha = 0.28f), Color.Transparent),
-                center = Offset(size.width / 2f, size.height / 2f),
-                radius = size.maxDimension * 0.78f,
-              ),
-            cornerRadius = CornerRadius(cr + 3.dp.toPx(), cr + 3.dp.toPx()),
-          )
         }
         .clip(shape)
-        .background(Color(0xFF0A2A34).copy(alpha = 0.42f))
+        .background(
+          Brush.linearGradient(
+            colors =
+              listOf(
+                Color.White,
+                accent.copy(alpha = 0.14f),
+                secondaryAccent.copy(alpha = 0.14f),
+              ),
+            start = Offset.Zero,
+            end = Offset(120f, 120f),
+          )
+        )
         .drawBehind {
           val cr = cornerRadius.toPx()
-          // Translucent liquid glass body with off-center sheen
+          drawRoundRect(
+            color = Color.White.copy(alpha = 0.85f),
+            topLeft = Offset(1.5.dp.toPx(), 1.5.dp.toPx()),
+            size = Size((size.width - 3.dp.toPx()).coerceAtLeast(1f), (size.height - 3.dp.toPx()).coerceAtLeast(1f)),
+            cornerRadius = CornerRadius((cr - 1.5.dp.toPx()).coerceAtLeast(2f), (cr - 1.5.dp.toPx()).coerceAtLeast(2f)),
+            style = Stroke(width = 2.dp.toPx()),
+          )
           drawRoundRect(
             brush =
               Brush.linearGradient(
-                colors =
-                  listOf(
-                    FrostedPearl.copy(alpha = 0.30f),
-                    accent.copy(alpha = 0.34f),
-                    secondaryAccent.copy(alpha = 0.24f),
-                    Color(0xFF0B2F3A).copy(alpha = 0.56f),
-                  ),
-                start = Offset.Zero,
-                end = Offset(size.width, size.height),
-              ),
-            cornerRadius = CornerRadius(cr, cr),
-          )
-          // Inner radial luminous core
-          drawCircle(
-            brush =
-              Brush.radialGradient(
-                colors = listOf(accent.copy(alpha = 0.46f), Color.Transparent),
-                center = Offset(size.width * 0.5f, size.height * 0.55f),
-                radius = size.maxDimension * 0.62f,
-              )
-          )
-          // Top-left Frosted Pearl glass glint
-          drawRoundRect(
-            brush =
-              Brush.verticalGradient(
-                listOf(FrostedPearl.copy(alpha = 0.38f), Color.Transparent),
-                startY = 0f,
-                endY = size.height * 0.44f,
+                listOf(Color.Transparent, GlassShadowDeep.copy(alpha = 0.18f))
               ),
             cornerRadius = CornerRadius(cr, cr),
           )
         }
         .border(
-          width = 1.15.dp,
+          width = 1.dp,
           brush =
             Brush.linearGradient(
-              listOf(
-                FrostedPearl.copy(alpha = 0.65f),
-                accent.copy(alpha = 0.82f),
-                secondaryAccent.copy(alpha = 0.45f),
-              ),
+              listOf(Color.White, accent.copy(alpha = 0.36f)),
               start = Offset.Zero,
-              end = Offset(140f, 140f),
+              end = Offset(120f, 120f),
             ),
           shape = shape,
         ),
@@ -741,7 +676,7 @@ fun LiquidGlassIconOrb(
 }
 
 /**
- * 3D Liquid Glass Capsule Action Button (replacing flat Material Buttons for focal CTAs).
+ * Tactile 3D Clay Primary Action Pill CTA Button.
  */
 @Composable
 fun LiquidGlassActionButton(
@@ -750,7 +685,7 @@ fun LiquidGlassActionButton(
   enabled: Boolean = true,
   accentStart: Color = IceCyan,
   accentEnd: Color = DeepSapphire,
-  contentColor: Color = TextPrimary,
+  contentColor: Color = Color.White,
   contentPadding: PaddingValues = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
   soundCue: KronoSoundCue = KronoSoundCue.PRIMARY,
   content: @Composable RowScope.() -> Unit,
@@ -759,97 +694,76 @@ fun LiquidGlassActionButton(
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
   val pressScale by animateFloatAsState(
-    targetValue = if (enabled && isPressed) 0.95f else 1f,
-    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-    label = "action_btn_scale",
+    targetValue = if (enabled && isPressed) 0.96f else 1f,
+    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh),
+    label = "clay_action_scale",
   )
-  val pressBoost by animateFloatAsState(
+  val pressDepth by animateFloatAsState(
     targetValue = if (enabled && isPressed) 1f else 0f,
-    animationSpec = tween(120),
-    label = "action_btn_boost",
+    animationSpec = tween(80),
+    label = "clay_action_depth",
   )
   val shape = RoundedCornerShape(50)
 
-  val effectiveStart = if (enabled) accentStart else TextMuted.copy(alpha = 0.35f)
-  val effectiveEnd = if (enabled) accentEnd else ObsidianSurface
+  val effectiveStart = if (enabled) accentStart else GlassLowerDepth
+  val effectiveEnd = if (enabled) accentEnd else ClayRecessedWell
+  val resolvedContentColor = if (enabled) contentColor else TextMuted
 
   Row(
     modifier =
       modifier
         .minimumInteractiveComponentSize()
-        .heightIn(min = 42.dp)
+        .heightIn(min = 44.dp)
         .graphicsLayer {
           scaleX = pressScale
           scaleY = pressScale
-          alpha = if (enabled) 1f else 0.55f
+          alpha = if (enabled) 1f else 0.72f
         }
         .drawBehind {
           val cr = size.height / 2f
           if (enabled) {
-            // Floating shadow
+            val lift = 1f - 0.35f * pressDepth
             drawRoundRect(
-              color = Color.Black.copy(alpha = 0.68f),
-              topLeft = Offset(0f, 4.dp.toPx() * (1f - 0.3f * pressBoost)),
+              color = effectiveEnd.copy(alpha = 0.38f * lift),
+              topLeft = Offset(1.dp.toPx(), 5.dp.toPx() * lift),
               size = size,
               cornerRadius = CornerRadius(cr, cr),
-            )
-            // Soft outer neon refraction glow
-            drawRoundRect(
-              brush =
-                Brush.horizontalGradient(
-                  listOf(
-                    effectiveStart.copy(alpha = 0.24f + 0.14f * pressBoost),
-                    effectiveEnd.copy(alpha = 0.24f + 0.14f * pressBoost),
-                  )
-                ),
-              cornerRadius = CornerRadius(cr + 3.dp.toPx(), cr + 3.dp.toPx()),
-              style = Stroke(width = 4.dp.toPx()),
             )
           }
         }
         .clip(shape)
-        .background(Color(0xD4051922))
+        .background(
+          Brush.linearGradient(
+            colors = listOf(effectiveStart, effectiveEnd),
+            start = Offset.Zero,
+            end = Offset(400f, 120f),
+          )
+        )
         .drawBehind {
           val cr = size.height / 2f
-          // Rich jewel translucent fill preserving >= 6:1 contrast for white labels
-          drawRoundRect(
-            brush =
-              Brush.linearGradient(
-                colors =
-                  listOf(
-                    effectiveStart.copy(alpha = 0.36f + 0.12f * pressBoost),
-                    effectiveEnd.copy(alpha = 0.30f + 0.10f * pressBoost),
-                    Color(0xC207222D),
-                  ),
-                start = Offset.Zero,
-                end = Offset(size.width, size.height),
-              ),
-            cornerRadius = CornerRadius(cr, cr),
-          )
-          // Crisp subtle top Frosted Pearl specular edge (does not wash out label text)
+          // Top inner white clay cushion highlight
           drawRoundRect(
             brush =
               Brush.verticalGradient(
-                listOf(
-                  FrostedPearl.copy(alpha = 0.18f + 0.08f * pressBoost),
-                  Color.Transparent,
-                ),
+                listOf(Color.White.copy(alpha = 0.34f), Color.Transparent),
                 startY = 0f,
-                endY = size.height * 0.40f,
+                endY = size.height * 0.50f,
               ),
+            topLeft = Offset(2.dp.toPx(), 1.5.dp.toPx()),
+            size = Size((size.width - 4.dp.toPx()).coerceAtLeast(1f), size.height * 0.45f),
+            cornerRadius = CornerRadius(cr, cr),
+          )
+          // Subtle bottom inner clay depth curve (zero pitch-black)
+          drawRoundRect(
+            brush = Brush.verticalGradient(listOf(Color.Transparent, GlassShadowDeep.copy(alpha = 0.28f))),
+            topLeft = Offset(0f, size.height * 0.52f),
+            size = Size(size.width, size.height * 0.48f),
             cornerRadius = CornerRadius(cr, cr),
           )
         }
         .border(
-          width = 1.25.dp,
-          brush =
-            Brush.linearGradient(
-              listOf(
-                FrostedPearl.copy(alpha = 0.75f),
-                effectiveStart,
-                effectiveEnd,
-              )
-            ),
+          width = 1.dp,
+          brush = Brush.linearGradient(listOf(Color.White.copy(alpha = 0.65f), effectiveEnd.copy(alpha = 0.8f))),
           shape = shape,
         )
         .clickable(
@@ -865,9 +779,7 @@ fun LiquidGlassActionButton(
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.Center,
     content = {
-      androidx.compose.runtime.CompositionLocalProvider(
-        androidx.compose.material3.LocalContentColor provides if (enabled) contentColor else TextMuted
-      ) {
+      CompositionLocalProvider(LocalContentColor provides resolvedContentColor) {
         content()
       }
     },
@@ -875,14 +787,13 @@ fun LiquidGlassActionButton(
 }
 
 /**
- * Milky Frosted 3D Liquid Glass secondary capsule button (matching the translucent frosted
- * "Dismiss" / "Cancel" pills in the reference Notifications & Dialog designs).
+ * Tactile Soft Matte Clay Secondary Pill Button ("Cancel" / "Dismiss" / "Reset").
  */
 @Composable
 fun LiquidGlassFrostedButton(
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
-  contentColor: Color = FrostedPearl,
+  contentColor: Color = Color.Unspecified,
   contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
   soundCue: KronoSoundCue = KronoSoundCue.BACK,
   content: @Composable RowScope.() -> Unit,
@@ -891,22 +802,23 @@ fun LiquidGlassFrostedButton(
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
   val pressScale by animateFloatAsState(
-    targetValue = if (isPressed) 0.95f else 1f,
-    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-    label = "frosted_btn_scale",
-  )
-  val pressBoost by animateFloatAsState(
-    targetValue = if (isPressed) 1f else 0f,
-    animationSpec = tween(120),
-    label = "frosted_btn_boost",
+    targetValue = if (isPressed) 0.96f else 1f,
+    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh),
+    label = "clay_sec_scale",
   )
   val shape = RoundedCornerShape(50)
+  val resolvedColor =
+    if (contentColor == Color.Unspecified || contentColor == FrostedPearl || contentColor == Color.White) {
+      TextPrimary
+    } else {
+      contentColor
+    }
 
   Row(
     modifier =
       modifier
         .minimumInteractiveComponentSize()
-        .heightIn(min = 40.dp)
+        .heightIn(min = 42.dp)
         .graphicsLayer {
           scaleX = pressScale
           scaleY = pressScale
@@ -914,40 +826,39 @@ fun LiquidGlassFrostedButton(
         .drawBehind {
           val cr = size.height / 2f
           drawRoundRect(
-            color = Color.Black.copy(alpha = 0.56f),
-            topLeft = Offset(0f, 3.dp.toPx()),
+            color = GlassShadowDeep.copy(alpha = 0.30f),
+            topLeft = Offset(1.dp.toPx(), 4.dp.toPx()),
             size = size,
             cornerRadius = CornerRadius(cr, cr),
           )
         }
         .clip(shape)
-        .background(Color(0xCC071E28))
+        .background(
+          Brush.linearGradient(
+            listOf(Color.White, GlassSurfaceBase, GlassLowerDepth),
+            start = Offset.Zero,
+            end = Offset(300f, 120f),
+          )
+        )
         .drawBehind {
           val cr = size.height / 2f
           drawRoundRect(
-            brush =
-              Brush.verticalGradient(
-                listOf(
-                  FrostedPearl.copy(alpha = 0.16f + 0.08f * pressBoost),
-                  Color(0x9E0F303E),
-                  Color(0xB8081F29),
-                )
-              ),
+            color = Color.White.copy(alpha = 0.94f),
+            topLeft = Offset(1.5.dp.toPx(), 1.5.dp.toPx()),
+            size = Size((size.width - 3.dp.toPx()).coerceAtLeast(1f), (size.height - 3.dp.toPx()).coerceAtLeast(1f)),
             cornerRadius = CornerRadius(cr, cr),
+            style = Stroke(width = 2.dp.toPx()),
           )
           drawRoundRect(
-            brush =
-              Brush.verticalGradient(
-                listOf(FrostedPearl.copy(alpha = 0.22f), Color.Transparent),
-                startY = 0f,
-                endY = size.height * 0.38f,
-              ),
+            brush = Brush.verticalGradient(listOf(Color.Transparent, GlassShadowDeep.copy(alpha = 0.16f))),
+            topLeft = Offset(0f, size.height * 0.52f),
+            size = Size(size.width, size.height * 0.48f),
             cornerRadius = CornerRadius(cr, cr),
           )
         }
         .border(
-          width = 1.15.dp,
-          brush = Brush.linearGradient(listOf(FrostedPearl.copy(alpha = 0.78f), FrostedPearl.copy(alpha = 0.28f), IceCyan.copy(alpha = 0.42f))),
+          width = 1.dp,
+          brush = Brush.linearGradient(listOf(Color.White, GlassShadowDeep.copy(alpha = 0.25f))),
           shape = shape,
         )
         .clickable(
@@ -962,9 +873,7 @@ fun LiquidGlassFrostedButton(
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.Center,
     content = {
-      androidx.compose.runtime.CompositionLocalProvider(
-        androidx.compose.material3.LocalContentColor provides contentColor
-      ) {
+      CompositionLocalProvider(LocalContentColor provides resolvedColor) {
         content()
       }
     },
@@ -972,7 +881,7 @@ fun LiquidGlassFrostedButton(
 }
 
 /**
- * Floating 3D Liquid Glass status / micro-badge pill (replaces flat sticker badges like NOW PLAYING / Keep).
+ * Raised Pastel Clay Micro-Badge Pill.
  */
 @Composable
 fun LiquidGlassBadgePill(
@@ -986,41 +895,47 @@ fun LiquidGlassBadgePill(
   Row(
     modifier =
       modifier
-        .clip(shape)
-        .background(Color(0xD8061C25))
         .drawBehind {
           val cr = size.height / 2f
           drawRoundRect(
-            brush =
-              Brush.linearGradient(
-                listOf(
-                  accent.copy(alpha = 0.26f),
-                  secondaryAccent.copy(alpha = 0.18f),
-                )
-              ),
+            color = GlassShadowDeep.copy(alpha = 0.24f),
+            topLeft = Offset(0.5.dp.toPx(), 2.5.dp.toPx()),
+            size = size,
             cornerRadius = CornerRadius(cr, cr),
           )
+        }
+        .clip(shape)
+        .background(
+          Brush.linearGradient(
+            listOf(Color.White, accent.copy(alpha = 0.15f), secondaryAccent.copy(alpha = 0.12f))
+          )
+        )
+        .drawBehind {
+          val cr = size.height / 2f
           drawRoundRect(
-            brush =
-              Brush.verticalGradient(
-                listOf(FrostedPearl.copy(alpha = 0.16f), Color.Transparent),
-                startY = 0f,
-                endY = size.height * 0.42f,
-              ),
+            color = Color.White.copy(alpha = 0.86f),
+            topLeft = Offset(1.dp.toPx(), 1.dp.toPx()),
+            size = Size((size.width - 2.dp.toPx()).coerceAtLeast(1f), (size.height - 2.dp.toPx()).coerceAtLeast(1f)),
             cornerRadius = CornerRadius(cr, cr),
+            style = Stroke(width = 1.6.dp.toPx()),
           )
         }
         .border(
           width = 1.dp,
-          brush = Brush.linearGradient(listOf(FrostedPearl.copy(alpha = 0.65f), accent, secondaryAccent)),
+          brush = Brush.linearGradient(listOf(Color.White, accent.copy(alpha = 0.42f))),
           shape = shape,
         )
-        .padding(horizontal = 9.dp, vertical = 3.dp),
+        .padding(horizontal = 10.dp, vertical = 4.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(4.dp),
   ) {
     if (leadingIcon != null) {
-      Icon(leadingIcon, contentDescription = null, tint = accent, modifier = Modifier.size(12.dp))
+      Icon(
+        leadingIcon,
+        contentDescription = null,
+        tint = if (accent == IceCyan) ActiveAccentCyan else accent,
+        modifier = Modifier.size(12.dp),
+      )
     }
     Text(
       text = text,
@@ -1031,6 +946,9 @@ fun LiquidGlassBadgePill(
   }
 }
 
+/**
+ * Tactile 3D Clay Filter & Action Chip.
+ */
 @Composable
 fun GlassChip(
   label: String,
@@ -1045,22 +963,17 @@ fun GlassChip(
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
   val pressScale by animateFloatAsState(
-    targetValue = if (isPressed) 0.94f else 1f,
-    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-    label = "chip_scale",
-  )
-  val pressBoost by animateFloatAsState(
-    targetValue = if (isPressed) 1f else 0f,
-    animationSpec = tween(120),
-    label = "chip_boost",
+    targetValue = if (isPressed) 0.95f else 1f,
+    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh),
+    label = "clay_chip_scale",
   )
 
-  val secondaryGlow = if (accentColor == WarmAmber || accentColor == WarmGold) WarmGold else DeepSapphire
-  val borderBrush =
-    if (selected) {
-      Brush.linearGradient(listOf(FrostedPearl.copy(alpha = 0.72f), accentColor, WarmGold.copy(alpha = 0.85f)))
-    } else {
-      Brush.linearGradient(listOf(FrostedPearl.copy(alpha = 0.42f), accentColor.copy(alpha = 0.45f), PrismaticViolet.copy(alpha = 0.35f)))
+  val secondaryTint =
+    when (accentColor) {
+      WarmAmber, WarmGold -> WarmAmber
+      PrismaticViolet -> IndigoGlass
+      LiquidEmerald -> CyanGlass
+      else -> DeepSapphire
     }
   val shape = RoundedCornerShape(50)
 
@@ -1075,59 +988,56 @@ fun GlassChip(
         .drawBehind {
           val cr = size.height / 2f
           drawRoundRect(
-            color = Color.Black.copy(alpha = 0.56f),
-            topLeft = Offset(0f, 3.dp.toPx() * (1f - 0.3f * pressBoost)),
+            color = (if (selected) accentColor else GlassShadowDeep).copy(alpha = if (selected) 0.30f else 0.28f),
+            topLeft = Offset(1.dp.toPx(), 3.5.dp.toPx()),
             size = size,
             cornerRadius = CornerRadius(cr, cr),
           )
-          if (selected) {
-            drawRoundRect(
-              brush = Brush.horizontalGradient(listOf(accentColor.copy(alpha = 0.24f), secondaryGlow.copy(alpha = 0.18f))),
-              cornerRadius = CornerRadius(cr + 2.dp.toPx(), cr + 2.dp.toPx()),
-              style = Stroke(width = 3.dp.toPx()),
-            )
-          }
         }
         .clip(shape)
-        .background(Color(0xFF0B303C).copy(alpha = 0.28f))
-        .drawBehind {
-          val cr = size.height / 2f
+        .background(
           if (selected) {
-            drawRoundRect(
-              brush =
-                Brush.linearGradient(
-                  listOf(
-                    accentColor.copy(alpha = 0.38f + 0.10f * pressBoost),
-                    secondaryGlow.copy(alpha = 0.28f),
-                    Color(0xFF0E3C4A).copy(alpha = 0.36f),
-                  )
-                ),
-              cornerRadius = CornerRadius(cr, cr),
+            Brush.linearGradient(
+              listOf(accentColor, secondaryTint),
+              start = Offset.Zero,
+              end = Offset(300f, 100f),
             )
           } else {
-            drawRoundRect(
-              brush =
-                Brush.verticalGradient(
-                  listOf(
-                    GlassSlateTop.copy(alpha = 0.38f + 0.14f * pressBoost),
-                    GlassSlateBottom.copy(alpha = 0.34f),
-                  )
-                ),
-              cornerRadius = CornerRadius(cr, cr),
+            Brush.linearGradient(
+              listOf(Color.White, GlassSurfaceBase, GlassLowerDepth),
+              start = Offset.Zero,
+              end = Offset(300f, 100f),
             )
           }
-          // Top-edge Frosted Pearl liquid specular glint
+        )
+        .drawBehind {
+          val cr = size.height / 2f
           drawRoundRect(
             brush =
               Brush.verticalGradient(
-                listOf(FrostedPearl.copy(alpha = (if (selected) 0.36f else 0.24f) + 0.10f * pressBoost), Color.Transparent),
+                listOf(Color.White.copy(alpha = if (selected) 0.30f else 0.88f), Color.Transparent),
                 startY = 0f,
-                endY = size.height * 0.48f,
+                endY = size.height * 0.45f,
+              ),
+            cornerRadius = CornerRadius(cr, cr),
+          )
+          drawRoundRect(
+            brush =
+              Brush.verticalGradient(
+                listOf(Color.Transparent, GlassShadowDeep.copy(alpha = if (selected) 0.20f else 0.16f)),
+                startY = size.height * 0.55f,
+                endY = size.height,
               ),
             cornerRadius = CornerRadius(cr, cr),
           )
         }
-        .border(if (selected) 1.4.dp else 1.1.dp, borderBrush, shape)
+        .border(
+          width = 1.dp,
+          brush =
+            if (selected) Brush.linearGradient(listOf(Color.White.copy(alpha = 0.65f), secondaryTint))
+            else Brush.linearGradient(listOf(Color.White, GlassShadowDeep.copy(alpha = 0.22f))),
+          shape = shape,
+        )
         .clickable(
           interactionSource = interactionSource,
           indication = LocalIndication.current,
@@ -1144,20 +1054,23 @@ fun GlassChip(
       Icon(
         imageVector = leadingIcon,
         contentDescription = null,
-        tint = if (selected) accentColor else TextSecondary,
+        tint = if (selected) Color.White else accentColor,
         modifier = Modifier.size(16.dp),
       )
     }
     Text(
       text = label,
       style = MaterialTheme.typography.labelLarge,
-      color = if (selected) TextPrimary else TextSecondary,
+      color = if (selected) Color.White else TextSecondary,
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
     )
   }
 }
 
+/**
+ * Recessed Clay Track holding an Inflated Raised Clay Selector Pill.
+ */
 @Composable
 fun GlassSegmentedToggle(
   options: List<String>,
@@ -1173,26 +1086,28 @@ fun GlassSegmentedToggle(
         .drawBehind {
           val cr = size.height / 2f
           drawRoundRect(
-            color = Color.Black.copy(alpha = 0.42f),
-            topLeft = Offset(0f, 4.dp.toPx()),
+            color = Color.White.copy(alpha = 0.72f),
+            topLeft = Offset(0f, 1.5.dp.toPx()),
             size = size,
             cornerRadius = CornerRadius(cr, cr),
           )
         }
         .clip(RoundedCornerShape(50))
-        .background(Color(0xFF0B2F3B).copy(alpha = 0.36f))
-        .background(Brush.verticalGradient(listOf(GlassSlateTop.copy(alpha = 0.34f), GlassSlateBottom.copy(alpha = 0.28f))))
-        .border(
-          1.35.dp,
-          Brush.linearGradient(
-            listOf(
-              FrostedPearl.copy(alpha = 0.52f),
-              GlassBorderCyan.copy(alpha = 0.72f),
-              GlassBorderAmber.copy(alpha = 0.58f),
-            )
-          ),
-          RoundedCornerShape(50),
-        )
+        .background(ClayRecessedWell)
+        .drawBehind {
+          val cr = size.height / 2f
+          // Inner top-left recessed track shadow
+          drawRoundRect(
+            brush =
+              Brush.verticalGradient(
+                listOf(GlassShadowDeep.copy(alpha = 0.34f), Color.Transparent),
+                startY = 0f,
+                endY = size.height * 0.45f,
+              ),
+            cornerRadius = CornerRadius(cr, cr),
+          )
+        }
+        .border(1.dp, GlassShadowDeep.copy(alpha = 0.24f), RoundedCornerShape(50))
         .padding(4.dp),
     horizontalArrangement = Arrangement.spacedBy(4.dp),
   ) {
@@ -1202,13 +1117,13 @@ fun GlassSegmentedToggle(
       val isPressed by interactionSource.collectIsPressedAsState()
       val pressScale by animateFloatAsState(
         targetValue = if (isPressed) 0.96f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-        label = "seg_scale",
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh),
+        label = "clay_seg_scale",
       )
       val bg by animateColorAsState(
-        targetValue = if (active) IceCyan.copy(alpha = 0.26f) else Color.Transparent,
-        animationSpec = tween(180),
-        label = "seg_bg",
+        targetValue = if (active) Color.White else Color.Transparent,
+        animationSpec = tween(120),
+        label = "clay_seg_bg",
       )
       Box(
         modifier =
@@ -1218,29 +1133,34 @@ fun GlassSegmentedToggle(
               scaleX = pressScale
               scaleY = pressScale
             }
-            .clip(RoundedCornerShape(50))
-            .background(bg)
-            .drawBehind {
-              if (active) {
-                val cr = size.height / 2f
-                drawRoundRect(
-                  brush =
-                    Brush.verticalGradient(
-                      listOf(FrostedPearl.copy(alpha = 0.24f), Color.Transparent),
-                      startY = 0f,
-                      endY = size.height * 0.55f,
-                    ),
-                  cornerRadius = CornerRadius(cr, cr),
-                )
-              }
-            }
             .then(
               if (active) {
-                Modifier.border(
-                  1.15.dp,
-                  Brush.linearGradient(
-                    listOf(FrostedPearl.copy(alpha = 0.72f), IceCyan.copy(alpha = 0.9f), WarmGold.copy(alpha = 0.75f))
-                  ),
+                Modifier.drawBehind {
+                  val cr = size.height / 2f
+                  drawRoundRect(
+                    color = GlassShadowDeep.copy(alpha = 0.30f),
+                    topLeft = Offset(0.5.dp.toPx(), 2.5.dp.toPx()),
+                    size = size,
+                    cornerRadius = CornerRadius(cr, cr),
+                  )
+                }
+              } else Modifier
+            )
+            .clip(RoundedCornerShape(50))
+            .background(bg)
+            .then(
+              if (active) {
+                Modifier.drawBehind {
+                  val cr = size.height / 2f
+                  drawRoundRect(
+                    brush = Brush.verticalGradient(listOf(Color.Transparent, GlassShadowDeep.copy(alpha = 0.15f))),
+                    topLeft = Offset(0f, size.height * 0.55f),
+                    size = Size(size.width, size.height * 0.45f),
+                    cornerRadius = CornerRadius(cr, cr),
+                  )
+                }.border(
+                  1.dp,
+                  Brush.linearGradient(listOf(Color.White, GlassShadowDeep.copy(alpha = 0.18f))),
                   RoundedCornerShape(50),
                 )
               } else Modifier
@@ -1259,7 +1179,8 @@ fun GlassSegmentedToggle(
         Text(
           text = title,
           style = MaterialTheme.typography.labelLarge,
-          color = if (active) TextPrimary else TextSecondary,
+          color = if (active) ActiveAccentCyan else TextSecondary,
+          fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
@@ -1268,52 +1189,140 @@ fun GlassSegmentedToggle(
   }
 }
 
+private object VideoThumbCache {
+  val cache = LruCache<String, Bitmap>(64)
+}
+
 @Composable
 fun FileThumbnailOrIcon(
   item: KronoFileItem,
   modifier: Modifier = Modifier,
   boxSize: Dp = 46.dp,
+  cornerRadius: Dp = 16.dp,
 ) {
   val accent = FormatUtils.accentForKind(item.kind)
+  val context = LocalContext.current
   if (item.kind == FileKind.IMAGE && !item.isDirectory) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(cornerRadius)
     Box(
       modifier =
         modifier
           .size(boxSize)
           .drawBehind {
-            val cr = 14.dp.toPx()
+            val cr = cornerRadius.toPx()
             drawRoundRect(
-              color = Color.Black.copy(alpha = 0.65f),
-              topLeft = Offset(0f, 3.dp.toPx()),
+              color = GlassShadowDeep.copy(alpha = 0.28f),
+              topLeft = Offset(1.dp.toPx(), 3.dp.toPx()),
               size = size,
               cornerRadius = CornerRadius(cr, cr),
             )
           }
           .clip(shape)
-          .border(
-            1.15.dp,
-            Brush.linearGradient(listOf(FrostedPearl.copy(alpha = 0.65f), IceCyan.copy(alpha = 0.7f), WarmGold.copy(alpha = 0.55f))),
-            shape,
-          ),
+          .border(1.2.dp, Color.White, shape),
       contentAlignment = Alignment.Center,
     ) {
       val imageModel: Any = item.contentUri?.let { Uri.parse(it) } ?: File(item.absolutePath)
+      val req =
+        remember(imageModel) {
+          ImageRequest.Builder(context)
+            .data(imageModel)
+            .size(256)
+            .crossfade(100)
+            .build()
+        }
       AsyncImage(
-        model = imageModel,
+        model = req,
         contentDescription = item.name,
         contentScale = ContentScale.Crop,
         modifier = Modifier.fillMaxSize().clip(shape),
       )
-      // Subtle top glass sheen over thumbnail
+    }
+  } else if (item.kind == FileKind.VIDEO && !item.isDirectory) {
+    val cacheKey = remember(item.absolutePath, item.lastModifiedMs) { "${item.absolutePath}|${item.lastModifiedMs}" }
+    val videoBitmap by
+      produceState<Bitmap?>(initialValue = VideoThumbCache.cache.get(cacheKey), key1 = cacheKey) {
+        if (value == null) {
+          value =
+            withContext(Dispatchers.IO) {
+              runCatching {
+                val retriever = MediaMetadataRetriever()
+                try {
+                  if (item.contentUri != null && !File(item.absolutePath).exists()) {
+                    retriever.setDataSource(context, Uri.parse(item.contentUri))
+                  } else {
+                    retriever.setDataSource(item.absolutePath)
+                  }
+                  val frame =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                      retriever.getScaledFrameAtTime(
+                        1_000_000L,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        256,
+                        256,
+                      ) ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    } else {
+                      retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    }
+                  frame?.also { VideoThumbCache.cache.put(cacheKey, it) }
+                } finally {
+                  runCatching { retriever.release() }
+                }
+              }.getOrNull()
+            }
+        }
+      }
+    if (videoBitmap != null) {
+      val shape = RoundedCornerShape(cornerRadius)
       Box(
         modifier =
-          Modifier.fillMaxSize()
-            .background(
-              Brush.verticalGradient(
-                colors = listOf(FrostedPearl.copy(alpha = 0.16f), Color.Transparent),
+          modifier
+            .size(boxSize)
+            .drawBehind {
+              val cr = cornerRadius.toPx()
+              drawRoundRect(
+                color = GlassShadowDeep.copy(alpha = 0.28f),
+                topLeft = Offset(1.dp.toPx(), 3.dp.toPx()),
+                size = size,
+                cornerRadius = CornerRadius(cr, cr),
               )
-            )
+            }
+            .clip(shape)
+            .border(1.2.dp, Color.White, shape),
+        contentAlignment = Alignment.Center,
+      ) {
+        Image(
+          bitmap = videoBitmap!!.asImageBitmap(),
+          contentDescription = item.name,
+          contentScale = ContentScale.Crop,
+          modifier = Modifier.fillMaxSize(),
+        )
+        Box(
+          modifier =
+            Modifier.size(22.dp)
+              .clip(CircleShape)
+              .background(Color.White.copy(alpha = 0.92f))
+              .border(1.dp, PrismaticViolet.copy(alpha = 0.45f), CircleShape),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = FormatUtils.iconForKind(item.kind),
+            contentDescription = null,
+            tint = PrismaticViolet,
+            modifier = Modifier.size(13.dp),
+          )
+        }
+      }
+    } else {
+      LiquidGlassIconOrb(
+        icon = FormatUtils.iconForKind(item.kind),
+        contentDescription = item.kind.name,
+        accent = accent,
+        secondaryAccent = ElectricBlue,
+        boxSize = boxSize,
+        iconSize = boxSize * 0.52f,
+        cornerRadius = cornerRadius,
+        modifier = modifier,
       )
     }
   } else {
@@ -1324,7 +1333,7 @@ fun FileThumbnailOrIcon(
       secondaryAccent = if (accent == WarmAmber) WarmGold else ElectricBlue,
       boxSize = boxSize,
       iconSize = boxSize * 0.52f,
-      cornerRadius = 14.dp,
+      cornerRadius = cornerRadius,
       modifier = modifier,
     )
   }
@@ -1343,20 +1352,20 @@ fun FloatingGlassBottomBar(
       modifier
         .fillMaxWidth()
         .navigationBarsPadding()
-        .padding(horizontal = 16.dp, vertical = 10.dp),
+        .padding(horizontal = 12.dp, vertical = 10.dp),
     contentAlignment = Alignment.Center,
   ) {
     GlassCard(
-      modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth(),
+      modifier = Modifier.widthIn(max = 580.dp).fillMaxWidth(),
       cornerRadius = 30.dp,
       borderAccentStart = IceCyan,
-      borderAccentEnd = MoltenAmber,
-      fillAlphaTop = 0.30f,
-      fillAlphaBottom = 0.18f,
-      elevationShadowAlpha = 0.80f,
+      borderAccentEnd = PrismaticViolet,
+      fillAlphaTop = 0.20f,
+      fillAlphaBottom = 0.12f,
+      elevationShadowAlpha = 0.65f,
     ) {
       Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
       ) {
@@ -1365,18 +1374,19 @@ fun FloatingGlassBottomBar(
           val interactionSource = remember { MutableInteractionSource() }
           val isPressed by interactionSource.collectIsPressedAsState()
           val pressScale by animateFloatAsState(
-            targetValue = if (isPressed) 0.92f else 1f,
-            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-            label = "nav_tab_scale",
+            targetValue = if (isPressed) 0.93f else 1f,
+            animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh),
+            label = "clay_nav_tab_scale",
           )
           val icon =
             when (tab) {
               BottomNavTab.HOME -> if (active) Icons.Filled.Home else Icons.Outlined.Home
               BottomNavTab.ALL_FILES -> if (active) Icons.Filled.Folder else Icons.Outlined.Folder
+              BottomNavTab.CALENDAR -> Icons.Rounded.CalendarMonth
               BottomNavTab.SEARCH -> if (active) Icons.Filled.Search else Icons.Outlined.Search
               BottomNavTab.VAULT -> if (active) Icons.Filled.Lock else Icons.Outlined.Lock
             }
-          val itemTint = if (active) IceCyan else TextMuted
+          val itemTint = if (active) Color.White else TextMuted
           val pillShape = RoundedCornerShape(22.dp)
 
           Box(
@@ -1387,36 +1397,41 @@ fun FloatingGlassBottomBar(
                   scaleX = pressScale
                   scaleY = pressScale
                 }
-                .clip(pillShape)
                 .then(
                   if (active) {
                     Modifier.drawBehind {
                       val cr = 22.dp.toPx()
                       drawRoundRect(
-                        brush =
-                          Brush.linearGradient(
-                            listOf(
-                              IceCyan.copy(alpha = 0.28f),
-                              DeepSapphire.copy(alpha = 0.24f),
-                              WarmGold.copy(alpha = 0.16f),
-                            )
-                          ),
+                        color = IceCyan.copy(alpha = 0.28f),
+                        topLeft = Offset(0.5.dp.toPx(), 3.dp.toPx()),
+                        size = size,
+                        cornerRadius = CornerRadius(cr, cr),
+                      )
+                    }
+                  } else Modifier
+                )
+                .clip(pillShape)
+                .then(
+                  if (active) {
+                    Modifier.background(
+                      Brush.linearGradient(listOf(IceCyan, DeepSapphire))
+                    ).drawBehind {
+                      val cr = 22.dp.toPx()
+                      drawRoundRect(
+                        brush = Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.30f), Color.Transparent)),
+                        topLeft = Offset(1.5.dp.toPx(), 1.5.dp.toPx()),
+                        size = Size((size.width - 3.dp.toPx()).coerceAtLeast(1f), size.height * 0.42f),
                         cornerRadius = CornerRadius(cr, cr),
                       )
                       drawRoundRect(
-                        brush =
-                          Brush.verticalGradient(
-                            listOf(FrostedPearl.copy(alpha = 0.26f), Color.Transparent),
-                            startY = 0f,
-                            endY = size.height * 0.5f,
-                          ),
+                        brush = Brush.verticalGradient(listOf(Color.Transparent, GlassShadowDeep.copy(alpha = 0.24f))),
+                        topLeft = Offset(0f, size.height * 0.58f),
+                        size = Size(size.width, size.height * 0.42f),
                         cornerRadius = CornerRadius(cr, cr),
                       )
                     }.border(
-                      1.15.dp,
-                      Brush.linearGradient(
-                        listOf(FrostedPearl.copy(alpha = 0.72f), IceCyan.copy(alpha = 0.88f), WarmGold.copy(alpha = 0.72f))
-                      ),
+                      1.dp,
+                      Brush.linearGradient(listOf(Color.White.copy(alpha = 0.72f), DeepSapphire)),
                       pillShape,
                     )
                   } else Modifier
@@ -1430,7 +1445,7 @@ fun FloatingGlassBottomBar(
                   },
                 )
                 .testTag(tab.tag)
-                .padding(vertical = 7.dp),
+                .padding(vertical = 7.dp, horizontal = 2.dp),
             contentAlignment = Alignment.Center,
           ) {
             Column(
@@ -1441,13 +1456,16 @@ fun FloatingGlassBottomBar(
                 imageVector = icon,
                 contentDescription = tab.label,
                 tint = itemTint,
-                modifier = Modifier.size(22.dp),
+                modifier = Modifier.size(20.dp),
               )
               Text(
                 text = tab.label,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (active) TextPrimary else TextMuted,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                color = if (active) Color.White else TextMuted,
+                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
               )
             }
           }
@@ -1467,10 +1485,10 @@ fun GlassNavigationRail(
   val playSound = LocalKronoSound.current
   GlassCard(
     modifier = modifier.fillMaxHeight().padding(12.dp).width(92.dp),
-    cornerRadius = 28.dp,
+    cornerRadius = 30.dp,
     borderAccentStart = IceCyan,
-    borderAccentEnd = MoltenAmber,
-    elevationShadowAlpha = 0.78f,
+    borderAccentEnd = PrismaticViolet,
+    elevationShadowAlpha = 0.65f,
   ) {
     Column(
       modifier = Modifier.fillMaxSize().padding(vertical = 18.dp, horizontal = 8.dp),
@@ -1482,18 +1500,19 @@ fun GlassNavigationRail(
         val interactionSource = remember { MutableInteractionSource() }
         val isPressed by interactionSource.collectIsPressedAsState()
         val pressScale by animateFloatAsState(
-          targetValue = if (isPressed) 0.93f else 1f,
-          animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-          label = "rail_tab_scale",
+          targetValue = if (isPressed) 0.94f else 1f,
+          animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh),
+          label = "clay_rail_tab_scale",
         )
         val icon =
           when (tab) {
             BottomNavTab.HOME -> if (active) Icons.Filled.Home else Icons.Outlined.Home
             BottomNavTab.ALL_FILES -> if (active) Icons.Filled.Folder else Icons.Outlined.Folder
+            BottomNavTab.CALENDAR -> Icons.Rounded.CalendarMonth
             BottomNavTab.SEARCH -> if (active) Icons.Filled.Search else Icons.Outlined.Search
             BottomNavTab.VAULT -> if (active) Icons.Filled.Lock else Icons.Outlined.Lock
           }
-        val pillShape = RoundedCornerShape(18.dp)
+        val pillShape = RoundedCornerShape(20.dp)
         Column(
           modifier =
             Modifier.fillMaxWidth()
@@ -1502,22 +1521,41 @@ fun GlassNavigationRail(
                 scaleX = pressScale
                 scaleY = pressScale
               }
-              .clip(pillShape)
               .then(
                 if (active) {
                   Modifier.drawBehind {
-                    val cr = 18.dp.toPx()
+                    val cr = 20.dp.toPx()
                     drawRoundRect(
-                      brush = Brush.linearGradient(listOf(IceCyan.copy(alpha = 0.28f), WarmGold.copy(alpha = 0.16f))),
+                      color = IceCyan.copy(alpha = 0.28f),
+                      topLeft = Offset(0.5.dp.toPx(), 3.dp.toPx()),
+                      size = size,
+                      cornerRadius = CornerRadius(cr, cr),
+                    )
+                  }
+                } else Modifier
+              )
+              .clip(pillShape)
+              .then(
+                if (active) {
+                  Modifier.background(
+                    Brush.linearGradient(listOf(IceCyan, DeepSapphire))
+                  ).drawBehind {
+                    val cr = 20.dp.toPx()
+                    drawRoundRect(
+                      brush = Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.30f), Color.Transparent)),
+                      topLeft = Offset(1.5.dp.toPx(), 1.5.dp.toPx()),
+                      size = Size((size.width - 3.dp.toPx()).coerceAtLeast(1f), size.height * 0.42f),
                       cornerRadius = CornerRadius(cr, cr),
                     )
                     drawRoundRect(
-                      brush = Brush.verticalGradient(listOf(FrostedPearl.copy(alpha = 0.24f), Color.Transparent), startY = 0f, endY = size.height * 0.5f),
+                      brush = Brush.verticalGradient(listOf(Color.Transparent, GlassShadowDeep.copy(alpha = 0.24f))),
+                      topLeft = Offset(0f, size.height * 0.58f),
+                      size = Size(size.width, size.height * 0.42f),
                       cornerRadius = CornerRadius(cr, cr),
                     )
                   }.border(
-                    1.15.dp,
-                    Brush.linearGradient(listOf(FrostedPearl.copy(alpha = 0.72f), IceCyan, WarmGold.copy(alpha = 0.7f))),
+                    1.dp,
+                    Brush.linearGradient(listOf(Color.White.copy(alpha = 0.72f), DeepSapphire)),
                     pillShape,
                   )
                 } else Modifier
@@ -1538,13 +1576,14 @@ fun GlassNavigationRail(
           Icon(
             imageVector = icon,
             contentDescription = tab.label,
-            tint = if (active) IceCyan else TextMuted,
+            tint = if (active) Color.White else TextMuted,
             modifier = Modifier.size(22.dp),
           )
           Text(
             text = tab.label,
             style = MaterialTheme.typography.labelSmall,
-            color = if (active) TextPrimary else TextMuted,
+            color = if (active) Color.White else TextMuted,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
           )
         }
@@ -1554,7 +1593,7 @@ fun GlassNavigationRail(
 }
 
 /**
- * 3D Liquid Glass Orb Checkbox (minimum 48dp accessible touch target).
+ * Tactile 3D Clay Orb Checkbox (minimum 48dp accessible touch target).
  */
 @Composable
 fun LiquidGlassCheckboxOrb(
@@ -1569,9 +1608,9 @@ fun LiquidGlassCheckboxOrb(
   val interactionSource = remember { MutableInteractionSource() }
   val isPressed by interactionSource.collectIsPressedAsState()
   val scale by animateFloatAsState(
-    targetValue = if (isPressed) 0.88f else 1f,
-    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-    label = "checkbox_orb_scale",
+    targetValue = if (isPressed) 0.90f else 1f,
+    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh),
+    label = "clay_checkbox_scale",
   )
 
   Box(
@@ -1598,37 +1637,25 @@ fun LiquidGlassCheckboxOrb(
         Modifier.size(26.dp)
           .drawBehind {
             drawCircle(
-              color = Color.Black.copy(alpha = 0.6f),
-              radius = size.minDimension * 0.56f,
-              center = Offset(size.width / 2f, size.height / 2f + 2.dp.toPx()),
+              color = (if (checked) accent else GlassShadowDeep).copy(alpha = 0.28f),
+              radius = size.minDimension * 0.54f,
+              center = Offset(size.width / 2f + 1.dp.toPx(), size.height / 2f + 2.dp.toPx()),
             )
-            if (checked) {
-              drawCircle(
-                brush = Brush.radialGradient(listOf(accent.copy(alpha = 0.36f), Color.Transparent)),
-                radius = size.minDimension * 0.82f,
-              )
-            }
           }
           .clip(CircleShape)
           .background(
             if (checked) {
-              Brush.radialGradient(
-                colors = listOf(FrostedPearl.copy(alpha = 0.35f), accent.copy(alpha = 0.55f), DeepSapphire.copy(alpha = 0.72f)),
-                center = Offset(10f, 8f),
-              )
+              Brush.linearGradient(colors = listOf(accent, DeepSapphire))
             } else {
-              Brush.radialGradient(
-                colors = listOf(FrostedPearl.copy(alpha = 0.22f), Color(0xFF0E3744).copy(alpha = 0.42f)),
-                center = Offset(10f, 8f),
-              )
+              Brush.linearGradient(colors = listOf(ClayRecessedWell, Color.White))
             }
           )
           .border(
-            width = if (checked) 1.5.dp else 1.15.dp,
+            width = 1.2.dp,
             brush =
               Brush.linearGradient(
-                if (checked) listOf(FrostedPearl.copy(alpha = 0.88f), accent, LiquidEmerald)
-                else listOf(FrostedPearl.copy(alpha = 0.45f), accent.copy(alpha = 0.35f))
+                if (checked) listOf(Color.White.copy(alpha = 0.72f), accent)
+                else listOf(GlassShadowDeep.copy(alpha = 0.35f), Color.White)
               ),
             shape = CircleShape,
           ),
@@ -1638,7 +1665,7 @@ fun LiquidGlassCheckboxOrb(
         Icon(
           imageVector = Icons.Rounded.Check,
           contentDescription = contentDescription,
-          tint = FrostedPearl,
+          tint = Color.White,
           modifier = Modifier.size(16.dp),
         )
       }
@@ -1647,7 +1674,7 @@ fun LiquidGlassCheckboxOrb(
 }
 
 /**
- * Custom 3D Liquid Glass Capsule Seekbar with glowing luminous fill & Frosted Pearl spherical orb thumb.
+ * Tactile 3D Clay Capsule Scrub Seekbar with recessed clay channel & raised spherical thumb.
  */
 @Composable
 fun LiquidGlassScrubBar(
@@ -1655,7 +1682,7 @@ fun LiquidGlassScrubBar(
   onSeekFraction: (Float) -> Unit,
   modifier: Modifier = Modifier,
   accentStart: Color = IceCyan,
-  accentEnd: Color = WarmGold,
+  accentEnd: Color = PrismaticViolet,
 ) {
   val clamped = valueFraction.coerceIn(0f, 1f)
   Box(
@@ -1681,30 +1708,30 @@ fun LiquidGlassScrubBar(
     contentAlignment = Alignment.Center,
   ) {
     Canvas(modifier = Modifier.fillMaxSize()) {
-      val trackHeight = 8.dp.toPx()
+      val trackHeight = 9.dp.toPx()
       val cy = size.height / 2f
-      val thumbRadius = 9.5.dp.toPx()
+      val thumbRadius = 10.dp.toPx()
       val padX = thumbRadius
       val usableWidth = (size.width - padX * 2f).coerceAtLeast(1f)
       val fillWidth = usableWidth * clamped
       val thumbX = padX + fillWidth
 
-      // 1. Translucent beveled glass capsule track
+      // 1. Recessed clay track groove
       drawRoundRect(
-        color = FrostedPearl.copy(alpha = 0.22f),
+        color = ClayRecessedWell,
         topLeft = Offset(padX, cy - trackHeight / 2f),
         size = Size(usableWidth, trackHeight),
         cornerRadius = CornerRadius(trackHeight / 2f, trackHeight / 2f),
       )
       drawRoundRect(
-        brush = Brush.linearGradient(listOf(FrostedPearl.copy(alpha = 0.45f), accentStart.copy(alpha = 0.25f))),
+        color = GlassShadowDeep.copy(alpha = 0.26f),
         topLeft = Offset(padX, cy - trackHeight / 2f),
         size = Size(usableWidth, trackHeight),
         cornerRadius = CornerRadius(trackHeight / 2f, trackHeight / 2f),
         style = Stroke(width = 1.dp.toPx()),
       )
 
-      // 2. Active luminous liquid fill
+      // 2. Active gradient clay fill
       if (fillWidth > 1f) {
         drawRoundRect(
           brush = Brush.horizontalGradient(listOf(accentStart, LiquidEmerald, accentEnd)),
@@ -1712,42 +1739,209 @@ fun LiquidGlassScrubBar(
           size = Size(fillWidth, trackHeight),
           cornerRadius = CornerRadius(trackHeight / 2f, trackHeight / 2f),
         )
-        // Top specular glint strip along active liquid
         drawRoundRect(
-          color = FrostedPearl.copy(alpha = 0.35f),
+          color = Color.White.copy(alpha = 0.35f),
           topLeft = Offset(padX, cy - trackHeight / 2f),
-          size = Size(fillWidth, trackHeight * 0.42f),
+          size = Size(fillWidth, trackHeight * 0.40f),
           cornerRadius = CornerRadius(trackHeight / 4f, trackHeight / 4f),
         )
       }
 
-      // 3. Floating drop shadow + convex Frosted Pearl thumb orb
+      // 3. Tactile raised 3D clay sphere thumb
       drawCircle(
-        color = Color.Black.copy(alpha = 0.65f),
-        radius = thumbRadius * 1.15f,
-        center = Offset(thumbX, cy + 2.dp.toPx()),
-      )
-      drawCircle(
-        brush = Brush.radialGradient(listOf(accentEnd.copy(alpha = 0.45f), Color.Transparent)),
-        radius = thumbRadius * 1.75f,
-        center = Offset(thumbX, cy),
+        color = GlassShadowDeep.copy(alpha = 0.36f),
+        radius = thumbRadius * 1.12f,
+        center = Offset(thumbX + 1.dp.toPx(), cy + 2.5.dp.toPx()),
       )
       drawCircle(
         brush =
           Brush.radialGradient(
-            colors = listOf(FrostedPearl, accentEnd, MoltenAmber),
-            center = Offset(thumbX - thumbRadius * 0.32f, cy - thumbRadius * 0.32f),
-            radius = thumbRadius * 1.3f,
+            colors = listOf(Color.White, CrystalHighlight, accentStart),
+            center = Offset(thumbX - thumbRadius * 0.3f, cy - thumbRadius * 0.3f),
+            radius = thumbRadius * 1.35f,
           ),
         radius = thumbRadius,
         center = Offset(thumbX, cy),
       )
       drawCircle(
-        color = FrostedPearl.copy(alpha = 0.85f),
+        color = Color.White,
         radius = thumbRadius,
         center = Offset(thumbX, cy),
-        style = Stroke(width = 1.2.dp.toPx()),
+        style = Stroke(width = 1.4.dp.toPx()),
       )
     }
   }
 }
+
+/**
+ * Pure 3D Claymorphism Capsule Toggle Switch:
+ * Recessed pastel clay track + inflated tactile 3D clay sphere thumb with specular dot & soft shadow.
+ */
+@Composable
+fun ClaySwitch(
+  checked: Boolean,
+  onCheckedChange: (Boolean) -> Unit,
+  modifier: Modifier = Modifier,
+  accentColor: Color = IceCyan,
+  soundCue: KronoSoundCue = KronoSoundCue.TOGGLE,
+) {
+  val playSound = LocalKronoSound.current
+  val interactionSource = remember { MutableInteractionSource() }
+  val isPressed by interactionSource.collectIsPressedAsState()
+  val thumbProgress by animateFloatAsState(
+    targetValue = if (checked) 1f else 0f,
+    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+    label = "clay_switch_thumb",
+  )
+  val scale by animateFloatAsState(
+    targetValue = if (isPressed) 0.94f else 1f,
+    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh),
+    label = "clay_switch_scale",
+  )
+  val trackStart by animateColorAsState(
+    targetValue = if (checked) accentColor else ClayRecessedWell,
+    animationSpec = tween(160),
+    label = "clay_switch_track_start",
+  )
+  val trackEnd by animateColorAsState(
+    targetValue = if (checked) DeepSapphire else GlassLowerDepth,
+    animationSpec = tween(160),
+    label = "clay_switch_track_end",
+  )
+
+  Box(
+    modifier =
+      modifier
+        .minimumInteractiveComponentSize()
+        .size(width = 58.dp, height = 36.dp)
+        .graphicsLayer {
+          scaleX = scale
+          scaleY = scale
+        }
+        .clickable(
+          interactionSource = interactionSource,
+          indication = LocalIndication.current,
+          onClick = {
+            playSound(soundCue)
+            onCheckedChange(!checked)
+          },
+        ),
+    contentAlignment = Alignment.CenterStart,
+  ) {
+    Box(
+      modifier =
+        Modifier.fillMaxWidth()
+          .height(32.dp)
+          .drawBehind {
+            val cr = size.height / 2f
+            drawRoundRect(
+              color = Color.White.copy(alpha = 0.72f),
+              topLeft = Offset(0f, 1.5.dp.toPx()),
+              size = size,
+              cornerRadius = CornerRadius(cr, cr),
+            )
+          }
+          .clip(RoundedCornerShape(50))
+          .background(Brush.linearGradient(listOf(trackStart, trackEnd)))
+          .drawBehind {
+            val cr = size.height / 2f
+            drawRoundRect(
+              brush =
+                Brush.verticalGradient(
+                  listOf(GlassShadowDeep.copy(alpha = if (checked) 0.22f else 0.34f), Color.Transparent),
+                  startY = 0f,
+                  endY = size.height * 0.48f,
+                ),
+              cornerRadius = CornerRadius(cr, cr),
+            )
+          }
+          .border(
+            width = 1.dp,
+            brush =
+              if (checked) Brush.linearGradient(listOf(accentColor, DeepSapphire))
+              else Brush.linearGradient(listOf(GlassShadowDeep.copy(alpha = 0.30f), Color.White)),
+            shape = RoundedCornerShape(50),
+          )
+          .padding(horizontal = 3.dp),
+      contentAlignment = Alignment.CenterStart,
+    ) {
+      Box(
+        modifier =
+          Modifier.offset { IntOffset(x = (thumbProgress * 26.dp.toPx()).roundToInt(), y = 0) }
+            .size(26.dp)
+            .drawBehind {
+              drawCircle(
+                color = GlassShadowDeep.copy(alpha = 0.38f),
+                radius = size.minDimension * 0.56f,
+                center = Offset(size.width / 2f + 1.dp.toPx(), size.height / 2f + 2.dp.toPx()),
+              )
+            }
+            .clip(CircleShape)
+            .background(
+              Brush.radialGradient(
+                colors = listOf(Color.White, GlassSurfaceBase, GlassLowerDepth),
+                center = Offset(10f, 8f),
+                radius = 48f,
+              )
+            )
+            .border(1.dp, Color.White, CircleShape),
+      )
+    }
+  }
+}
+
+/**
+ * Pure Claymorphism Floating Dropdown Menu Container.
+ */
+@Composable
+fun ClayDropdownMenu(
+  expanded: Boolean,
+  onDismissRequest: () -> Unit,
+  modifier: Modifier = Modifier,
+  borderAccent: Color = IceCyan,
+  content: @Composable ColumnScope.() -> Unit,
+) {
+  MaterialTheme(
+    shapes = MaterialTheme.shapes.copy(extraSmall = RoundedCornerShape(22.dp)),
+  ) {
+    DropdownMenu(
+      expanded = expanded,
+      onDismissRequest = onDismissRequest,
+      containerColor = GlassSurfaceBase,
+      tonalElevation = 0.dp,
+      shadowElevation = 8.dp,
+      modifier =
+        modifier
+          .drawBehind {
+            val cr = 22.dp.toPx()
+            drawRoundRect(
+              brush = Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.90f), Color.Transparent)),
+              size = Size(size.width, size.height * 0.35f),
+              cornerRadius = CornerRadius(cr, cr),
+            )
+          }
+          .border(
+            width = 1.2.dp,
+            brush = Brush.linearGradient(listOf(Color.White, borderAccent.copy(alpha = 0.45f), GlassShadowDeep.copy(alpha = 0.25f))),
+            shape = RoundedCornerShape(22.dp),
+          ),
+      content = content,
+    )
+  }
+}
+
+@Composable
+fun clayOutlinedTextFieldColors(
+  focusedAccent: Color = IceCyan,
+): TextFieldColors =
+  OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = focusedAccent,
+    unfocusedBorderColor = GlassShadowDeep.copy(alpha = 0.38f),
+    focusedContainerColor = ClayRecessedWell.copy(alpha = 0.85f),
+    unfocusedContainerColor = ClayRecessedWell.copy(alpha = 0.72f),
+    focusedTextColor = TextPrimary,
+    unfocusedTextColor = TextPrimary,
+    focusedLabelColor = if (focusedAccent == IceCyan) ActiveAccentCyan else focusedAccent,
+    unfocusedLabelColor = TextSecondary,
+    cursorColor = ActiveAccentCyan,
+  )

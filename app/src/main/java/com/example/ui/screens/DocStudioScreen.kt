@@ -78,10 +78,12 @@ import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassChip
 import com.example.ui.components.GlassTextInputDialog
 import com.example.ui.components.LiquidGlassFrostedButton
+import com.example.ui.theme.ActiveAccentCyan
 import com.example.ui.theme.DeepSapphire
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.FrostedPearl
 import com.example.ui.theme.IceCyan
+import com.example.ui.theme.IndigoGlass
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LiquidEmerald
 import com.example.ui.theme.MoltenAmber
@@ -138,7 +140,7 @@ fun DocStudioScreen(
         .padding(horizontal = 16.dp, vertical = 10.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    // 1. Frosted Glass Top Toolbar
+    // 1. Claymorphism Top Toolbar
     GlassCard(
       modifier = Modifier.fillMaxWidth(),
       cornerRadius = 22.dp,
@@ -177,7 +179,7 @@ fun DocStudioScreen(
                 "100% Offline Studio • ${state.extension.uppercase()}"
               },
             style = MaterialTheme.typography.labelSmall,
-            color = if (state.hasUnsavedChanges) WarmGold else IceCyan,
+            color = if (state.hasUnsavedChanges) WarmGold else ActiveAccentCyan,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
@@ -202,7 +204,7 @@ fun DocStudioScreen(
             onClick = { showRenameDialog = true },
             size = 48.dp,
             iconSize = 20.dp,
-            tint = FrostedPearl,
+            tint = PrismaticViolet,
             accentStart = PrismaticViolet,
             accentEnd = ElectricBlue,
           )
@@ -278,7 +280,7 @@ fun DocStudioScreen(
                   borderAccentStart = NeonCyan.copy(alpha = 0.55f),
                 ) {
                   Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Page ${idx + 1} / ${state.pdfPageCount}", style = MaterialTheme.typography.labelSmall, color = NeonCyan)
+                    Text("Page ${idx + 1} / ${state.pdfPageCount}", style = MaterialTheme.typography.labelSmall, color = ActiveAccentCyan)
                     val bmp = pageBitmap
                     if (bmp != null) {
                       Image(
@@ -341,11 +343,11 @@ fun DocStudioScreen(
                             .background(
                               if (rIdx == 0) {
                                 Brush.linearGradient(
-                                  listOf(IceCyan.copy(alpha = 0.24f), LiquidEmerald.copy(alpha = 0.14f))
+                                  listOf(com.example.ui.theme.CrystalHighlight, IceCyan.copy(alpha = 0.18f))
                                 )
                               } else {
                                 Brush.linearGradient(
-                                  listOf(FrostedPearl.copy(alpha = 0.14f), Color(0x1807161B))
+                                  listOf(com.example.ui.theme.ClayRecessedWell.copy(alpha = 0.75f), com.example.ui.theme.GlassSurfaceBase)
                                 )
                               }
                             )
@@ -353,8 +355,8 @@ fun DocStudioScreen(
                               width = 1.15.dp,
                               brush =
                                 Brush.linearGradient(
-                                  if (rIdx == 0) listOf(FrostedPearl.copy(alpha = 0.65f), IceCyan.copy(alpha = 0.72f))
-                                  else listOf(FrostedPearl.copy(alpha = 0.36f), IceCyan.copy(alpha = 0.25f))
+                                  if (rIdx == 0) listOf(androidx.compose.ui.graphics.Color.White, IceCyan.copy(alpha = 0.62f))
+                                  else listOf(androidx.compose.ui.graphics.Color.White, com.example.ui.theme.GlassShadowDeep.copy(alpha = 0.35f))
                                 ),
                               shape = cellShape,
                             )
@@ -368,7 +370,7 @@ fun DocStudioScreen(
                             TextStyle(
                               fontFamily = JetBrainsMonoFamily,
                               fontSize = 13.sp,
-                              color = if (rIdx == 0) IceCyan else TextPrimary,
+                              color = if (rIdx == 0) ActiveAccentCyan else TextPrimary,
                             ),
                           cursorBrush = SolidColor(IceCyan),
                           modifier = Modifier.fillMaxWidth(),
@@ -398,14 +400,14 @@ fun DocStudioScreen(
             }
           GlassCard(
             modifier = Modifier.fillMaxSize(),
-            cornerRadius = 20.dp,
-            borderAccentStart = NeonCyan.copy(alpha = 0.6f),
-            borderAccentEnd = WarmAmber.copy(alpha = 0.5f),
+            cornerRadius = 24.dp,
+            borderAccentStart = NeonCyan.copy(alpha = 0.55f),
+            borderAccentEnd = WarmAmber.copy(alpha = 0.45f),
           ) {
             AndroidView(
               factory = { ctx ->
                 WebView(ctx).apply {
-                  setBackgroundColor(android.graphics.Color.parseColor("#09222C"))
+                  setBackgroundColor(android.graphics.Color.parseColor("#F7F9FF"))
                   settings.allowFileAccess = true
                   settings.allowContentAccess = false
                 }
@@ -414,7 +416,7 @@ fun DocStudioScreen(
                 webView.settings.javaScriptEnabled = state.extension.lowercase() in setOf("html", "htm")
                 webView.loadDataWithBaseURL(baseUrl, renderedHtml, "text/html", "UTF-8", null)
               },
-              modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(20.dp)).testTag("studio_webview_preview"),
+              modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(24.dp)).testTag("studio_webview_preview"),
             )
           }
         }
@@ -447,9 +449,9 @@ fun DocStudioScreen(
 
           GlassCard(
             modifier = Modifier.fillMaxSize(),
-            cornerRadius = 20.dp,
-            borderAccentStart = NeonViolet.copy(alpha = 0.5f),
-            borderAccentEnd = NeonCyan.copy(alpha = 0.45f),
+            cornerRadius = 24.dp,
+            borderAccentStart = NeonViolet.copy(alpha = 0.45f),
+            borderAccentEnd = NeonCyan.copy(alpha = 0.40f),
           ) {
             Row(
               modifier =
@@ -510,7 +512,7 @@ fun DocStudioScreen(
       }
     }
 
-    // 3. Frosted Glass Bottom Studio Toolbar
+    // 3. Claymorphism Bottom Studio Toolbar
     GlassCard(
       modifier = Modifier.fillMaxWidth(),
       cornerRadius = 22.dp,
@@ -598,9 +600,9 @@ fun DocStudioScreen(
     Dialog(onDismissRequest = { showUnsavedExitDialog = false }) {
       GlassCard(
         modifier = Modifier.fillMaxWidth().testTag("studio_unsaved_dialog"),
-        cornerRadius = 24.dp,
-        borderAccentStart = WarmGold.copy(alpha = 0.72f),
-        borderAccentEnd = IceCyan.copy(alpha = 0.55f),
+        cornerRadius = 28.dp,
+        borderAccentStart = WarmGold.copy(alpha = 0.65f),
+        borderAccentEnd = IceCyan.copy(alpha = 0.48f),
         fillAlphaTop = 0.24f,
         fillAlphaBottom = 0.12f,
       ) {
@@ -632,7 +634,7 @@ fun DocStudioScreen(
             }
             LiquidGlassFrostedButton(
               onClick = { showUnsavedExitDialog = false },
-              contentColor = FrostedPearl,
+              contentColor = TextPrimary,
               modifier = Modifier.testTag("studio_unsaved_cancel"),
             ) {
               Text("Keep Editing", color = TextPrimary, maxLines = 1)

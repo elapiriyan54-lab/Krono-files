@@ -5,15 +5,14 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="file" path="KronoSafeVault" />
+        <exclude domain="file" path=".KronoTrash" />
+        <exclude domain="file" path="datastore" />
+        <exclude domain="database" path="kronofiles_db" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="file" path="KronoSafeVault" />
+        <exclude domain="file" path=".KronoTrash" />
+        <exclude domain="file" path="datastore" />
     </device-transfer>
-    -->
 </data-extraction-rules>

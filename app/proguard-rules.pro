@@ -49,13 +49,23 @@
 # KronoCrypto & AndroidKeyStore AES-GCM helpers
 -keep class com.example.util.KronoCrypto { *; }
 
-# Media3 playback service & codecs
--keep class com.example.media.KronoPlaybackService { *; }
+# Media3 playback service, renderers, extractors & codecs
+-keep class com.example.media.** { *; }
+-keep class androidx.media3.exoplayer.** { *; }
+-keep class androidx.media3.extractor.** { *; }
+-keep class androidx.media3.decoder.** { *; }
+-keep class androidx.media3.ui.** { *; }
 -dontwarn androidx.media3.**
+
+# Custom Compose vector icons & sound engine
+-keep class com.example.ui.icons.** { *; }
+-keep class com.example.util.KronoSoundEngine { *; }
 
 # Biometric & Google Play Services
 -keep class androidx.biometric.** { *; }
+-keep class androidx.fragment.app.** { *; }
 -dontwarn com.google.android.gms.**
+-dontwarn com.google.errorprone.annotations.**
 
 # Junrar offline RAR4 extractor & OkHttp
 -keep class com.github.junrar.** { *; }

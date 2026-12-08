@@ -44,6 +44,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -60,14 +62,17 @@ import com.example.R
 import com.example.ui.components.GlassBubbleButton
 import com.example.ui.components.GlassCard
 import com.example.ui.components.LiquidGlassActionButton
+import com.example.ui.components.LiquidGlassBadgePill
 import com.example.ui.components.LiquidGlassFrostedButton
 import com.example.ui.components.LiquidGlassIconOrb
 import com.example.ui.icons.rounded.Business
 import com.example.ui.icons.rounded.ContentCopy
 import com.example.ui.icons.rounded.Language
+import com.example.ui.theme.ActiveAccentCyan
 import com.example.ui.theme.DeepSapphire
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.FrostedPearl
+import com.example.ui.theme.GlassShadowDeep
 import com.example.ui.theme.IceCyan
 import com.example.ui.theme.LiquidEmerald
 import com.example.ui.theme.MoltenAmber
@@ -149,12 +154,12 @@ fun AboutScreen(
           .padding(horizontal = 16.dp, vertical = 12.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-      // Top Liquid Glass Bar
+      // Top Claymorphism Bar
       GlassCard(
         modifier = Modifier.fillMaxWidth(),
-        cornerRadius = 22.dp,
-        borderAccentStart = IceCyan.copy(alpha = 0.72f),
-        borderAccentEnd = WarmGold.copy(alpha = 0.52f),
+        cornerRadius = 24.dp,
+        borderAccentStart = IceCyan.copy(alpha = 0.55f),
+        borderAccentEnd = WarmGold.copy(alpha = 0.42f),
       ) {
         Row(
           modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
@@ -181,7 +186,7 @@ fun AboutScreen(
             Text(
               text = "Creator, Studio & Contact Info",
               style = MaterialTheme.typography.labelSmall,
-              color = IceCyan,
+              color = ActiveAccentCyan,
             )
           }
           LiquidGlassIconOrb(
@@ -213,24 +218,26 @@ fun AboutScreen(
             modifier =
               Modifier.size(92.dp)
                 .drawBehind {
-                  drawCircle(
-                    brush =
-                      Brush.radialGradient(
-                        listOf(
-                          LiquidEmerald.copy(alpha = 0.45f),
-                          IceCyan.copy(alpha = 0.28f),
-                          Color.Transparent,
-                        )
-                      ),
-                    radius = size.maxDimension * 0.82f,
+                  val cr = 24.dp.toPx()
+                  drawRoundRect(
+                    color = Color.White.copy(alpha = 0.80f),
+                    topLeft = Offset(-2.dp.toPx(), -2.dp.toPx()),
+                    size = size,
+                    cornerRadius = CornerRadius(cr, cr),
+                  )
+                  drawRoundRect(
+                    color = GlassShadowDeep.copy(alpha = 0.36f),
+                    topLeft = Offset(2.dp.toPx(), 5.dp.toPx()),
+                    size = size,
+                    cornerRadius = CornerRadius(cr, cr),
                   )
                 }
                 .clip(RoundedCornerShape(24.dp))
                 .border(
-                  width = 1.8.dp,
+                  width = 1.6.dp,
                   brush =
                     Brush.linearGradient(
-                      listOf(FrostedPearl.copy(alpha = 0.9f), LiquidEmerald, IceCyan, WarmGold)
+                      listOf(Color.White, LiquidEmerald.copy(alpha = 0.55f), GlassShadowDeep.copy(alpha = 0.25f))
                     ),
                   shape = RoundedCornerShape(24.dp),
                 ),
@@ -251,31 +258,14 @@ fun AboutScreen(
             color = TextPrimary,
           )
 
-          Box(
-            modifier =
-              Modifier.clip(RoundedCornerShape(50))
-                .background(
-                  Brush.horizontalGradient(
-                    listOf(IceCyan.copy(alpha = 0.24f), LiquidEmerald.copy(alpha = 0.24f))
-                  )
-                )
-                .border(
-                  1.dp,
-                  Brush.linearGradient(listOf(FrostedPearl.copy(alpha = 0.6f), IceCyan)),
-                  RoundedCornerShape(50),
-                )
-                .padding(horizontal = 14.dp, vertical = 6.dp),
-          ) {
-            Text(
-              text = "Version ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
-              style = MaterialTheme.typography.labelMedium,
-              color = IceCyan,
-              fontWeight = FontWeight.SemiBold,
-            )
-          }
+          LiquidGlassBadgePill(
+            text = "Version ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+            accent = IceCyan,
+            secondaryAccent = LiquidEmerald,
+          )
 
           Text(
-            text = "Offline-first Luminous Liquid Glass file explorer, encrypted Safe Vault, media studio, and Chronos timeline.",
+            text = "Offline-first Claymorphism file explorer, encrypted Safe Vault, media studio, and Chronos timeline.",
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary,
             textAlign = TextAlign.Center,
@@ -376,7 +366,7 @@ fun AboutScreen(
         }
         LiquidGlassFrostedButton(
           onClick = ::composeEmail,
-          contentColor = FrostedPearl,
+          contentColor = TextPrimary,
           modifier = Modifier.testTag("about_send_email_btn"),
         ) {
           Icon(Icons.Rounded.Email, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -402,7 +392,7 @@ fun AboutScreen(
 @Composable
 private fun GlassRowDivider() {
   HorizontalDivider(
-    color = FrostedPearl.copy(alpha = 0.14f),
+    color = com.example.ui.theme.GlassShadowDeep.copy(alpha = 0.25f),
     thickness = 0.75.dp,
   )
 }
@@ -465,7 +455,7 @@ private fun AboutInfoRow(
       onClick = onCopy,
       size = 48.dp,
       iconSize = 18.dp,
-      tint = FrostedPearl,
+      tint = accent,
       accentStart = accent,
       accentEnd = NeonCyan,
     )

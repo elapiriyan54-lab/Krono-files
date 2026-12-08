@@ -75,6 +75,9 @@ import com.example.ui.screens.VideoPlayerScreen
 import com.example.ui.screens.VinylAudioPlayerScreen
 import com.example.ui.theme.KronoFilesTheme
 import com.example.ui.theme.TextPrimary
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.runtime.CompositionLocalProvider
 import com.example.util.KronoSoundEngine
 import com.example.util.LocalKronoSound
@@ -85,9 +88,30 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.window.Dialog
 import androidx.activity.result.IntentSenderRequest
+import com.example.data.local.IntentQueueEntity
+import com.example.data.local.SafeDropEntity
+import com.example.model.ChronoContextFocus
+import com.example.model.ImageCompressPreset
+import com.example.model.IntentActionType
+import com.example.ui.components.ChronoMemoryDialog
+import com.example.ui.components.CompressImagesDialog
+import com.example.ui.components.FileTagNoteEditorDialog
+import com.example.ui.components.FolderPickerDialog
 import com.example.ui.components.GlassCard
+import com.example.ui.components.GlassTextInputDialog
+import com.example.ui.components.ImagesToPdfDialog
+import com.example.ui.components.InstantGlanceDialog
+import com.example.ui.components.IntentQueueDialog
 import com.example.ui.components.LiquidGlassActionButton
 import com.example.ui.components.LiquidGlassFrostedButton
+import com.example.ui.components.MergePdfsDialog
+import com.example.ui.components.QueueIntentPickerDialog
+import com.example.ui.components.SafeDropTrayDialog
+import com.example.ui.components.SplitPdfDialog
+import com.example.ui.screens.CalendarScreen
+import com.example.ui.screens.FolderSizeAnalyzerScreen
+import com.example.ui.screens.TrashBinScreen
+import com.example.ui.screens.WifiTransferScreen
 import com.example.ui.theme.DeepSapphire
 import com.example.ui.theme.IceCyan
 import com.example.ui.theme.LiquidEmerald
@@ -96,22 +120,41 @@ import com.example.ui.theme.WarmAmber
 import com.example.ui.theme.WarmGold
 import com.example.viewmodel.DocStudioViewModel
 import com.example.viewmodel.KronoViewModel
+import com.example.viewmodel.PendingMediaRename
 import com.example.viewmodel.PlayerViewModel
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
 import java.io.File
 
+import androidx.activity.SystemBarStyle
 import com.example.util.KronoNotificationHelper
 
 class MainActivity : FragmentActivity() {
   private val pendingNotificationRoute = mutableStateOf<String?>(null)
+  private val pendingNotificationVideoPath = mutableStateOf<String?>(null)
+  private val pendingNotificationVideoPosMs = mutableStateOf(0L)
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    enableEdgeToEdge()
+    enableEdgeToEdge(
+      statusBarStyle =
+        SystemBarStyle.light(
+          android.graphics.Color.TRANSPARENT,
+          android.graphics.Color.TRANSPARENT,
+        ),
+      navigationBarStyle =
+        SystemBarStyle.light(
+          android.graphics.Color.TRANSPARENT,
+          android.graphics.Color.TRANSPARENT,
+        ),
+    )
     pendingNotificationRoute.value =
       intent?.getStringExtra(KronoNotificationHelper.EXTRA_TARGET_ROUTE)
+    pendingNotificationVideoPath.value =
+      intent?.getStringExtra(KronoNotificationHelper.EXTRA_VIDEO_PATH)
+    pendingNotificationVideoPosMs.value =
+      intent?.getLongExtra(KronoNotificationHelper.EXTRA_VIDEO_POSITION_MS, 0L) ?: 0L
     setContent {
       val kronoVm: KronoViewModel = viewModel()
       val appearancePrefs by kronoVm.appearancePrefs.collectAsStateWithLifecycle()
@@ -122,7 +165,13 @@ class MainActivity : FragmentActivity() {
           KronoFilesApp(
             kronoVm = kronoVm,
             pendingNotificationRoute = pendingNotificationRoute.value,
-            onConsumeNotificationRoute = { pendingNotificationRoute.value = null },
+            pendingNotificationVideoPath = pendingNotificationVideoPath.value,
+            pendingNotificationVideoPosMs = pendingNotificationVideoPosMs.value,
+            onConsumeNotificationRoute = {
+              pendingNotificationRoute.value = null
+              pendingNotificationVideoPath.value = null
+              pendingNotificationVideoPosMs.value = 0L
+            },
           )
         }
       }
@@ -135,6 +184,8 @@ class MainActivity : FragmentActivity() {
     val route = intent.getStringExtra(KronoNotificationHelper.EXTRA_TARGET_ROUTE)
     if (!route.isNullOrBlank()) {
       pendingNotificationRoute.value = route
+      pendingNotificationVideoPath.value = intent.getStringExtra(KronoNotificationHelper.EXTRA_VIDEO_PATH)
+      pendingNotificationVideoPosMs.value = intent.getLongExtra(KronoNotificationHelper.EXTRA_VIDEO_POSITION_MS, 0L)
     }
   }
 }
@@ -145,6 +196,8 @@ fun KronoFilesApp(
   playerVm: PlayerViewModel = viewModel(),
   studioVm: DocStudioViewModel = viewModel(),
   pendingNotificationRoute: String? = null,
+  pendingNotificationVideoPath: String? = null,
+  pendingNotificationVideoPosMs: Long = 0L,
   onConsumeNotificationRoute: () -> Unit = {},
 ) {
   val context = LocalContext.current
@@ -174,18 +227,71 @@ fun KronoFilesApp(
   val allPlaylistTracks by kronoVm.allPlaylistTracks.collectAsStateWithLifecycle()
   val favoritePaths by kronoVm.favoriteTrackPaths.collectAsStateWithLifecycle()
   val allFiles by kronoVm.allFiles.collectAsStateWithLifecycle()
+  val trashItems by kronoVm.trashItems.collectAsStateWithLifecycle()
+  val pinnedItems by kronoVm.pinnedItems.collectAsStateWithLifecycle()
+  val pinnedPaths by kronoVm.pinnedPaths.collectAsStateWithLifecycle()
+  val calendarFilesByDay by kronoVm.calendarFilesByDay.collectAsStateWithLifecycle()
+  val activeContextFocus by kronoVm.activeContextFocus.collectAsStateWithLifecycle()
+  val glanceMetadata by kronoVm.glanceMetadata.collectAsStateWithLifecycle()
+  val intentQueue by kronoVm.intentQueue.collectAsStateWithLifecycle()
+  val chronoMemories by kronoVm.chronoMemories.collectAsStateWithLifecycle()
+  val safeDropItems by kronoVm.safeDropItems.collectAsStateWithLifecycle()
+  val fileTagNotes by kronoVm.fileTagNotes.collectAsStateWithLifecycle()
+  val vaultAutoLockDelay by kronoVm.vaultAutoLockDelay.collectAsStateWithLifecycle()
+  val folderAnalyzerState by kronoVm.folderAnalyzer.collectAsStateWithLifecycle()
+  val wifiTransferState by kronoVm.wifiTransfer.collectAsStateWithLifecycle()
   val snackbarMsg by kronoVm.snackbarMessage.collectAsStateWithLifecycle()
 
   val audioPlayerState by playerVm.audioState.collectAsStateWithLifecycle()
   val studioState by studioVm.state.collectAsStateWithLifecycle()
 
   var previewImageTarget by remember { mutableStateOf<KronoFileItem?>(null) }
+  var photoRenameTarget by remember { mutableStateOf<KronoFileItem?>(null) }
   var previewApkFile by remember { mutableStateOf<File?>(null) }
   var isVaultPreviewOpen by remember { mutableStateOf(false) }
   var pendingDriveAction by remember { mutableStateOf<String?>(null) }
+  var pendingMediaRename by remember { mutableStateOf<PendingMediaRename?>(null) }
+
+  var glanceTarget by remember { mutableStateOf<KronoFileItem?>(null) }
+  var showSafeDropDialog by remember { mutableStateOf(false) }
+  var showIntentQueueDialog by remember { mutableStateOf(false) }
+  var showChronoMemoryDialog by remember { mutableStateOf(false) }
+  var queueIntentTargets by remember { mutableStateOf<List<KronoFileItem>?>(null) }
+  var safeDropMoveTargets by remember { mutableStateOf<List<SafeDropEntity>?>(null) }
+  var intentRenameTarget by remember { mutableStateOf<Pair<IntentQueueEntity, KronoFileItem>?>(null) }
+  var intentMoveTarget by remember { mutableStateOf<Pair<IntentQueueEntity, KronoFileItem>?>(null) }
+  var intentZipTarget by remember { mutableStateOf<Pair<IntentQueueEntity, KronoFileItem>?>(null) }
+  var tagNoteTargets by remember { mutableStateOf<List<KronoFileItem>?>(null) }
+  var imagesToPdfTargets by remember { mutableStateOf<List<KronoFileItem>?>(null) }
+  var mergePdfsTargets by remember { mutableStateOf<List<KronoFileItem>?>(null) }
+  var splitPdfTarget by remember { mutableStateOf<KronoFileItem?>(null) }
+  var compressImagesTargets by remember { mutableStateOf<List<KronoFileItem>?>(null) }
 
   val latestPermissionState by rememberUpdatedState(permissionState)
   val latestVaultUnlocked by rememberUpdatedState(vaultState.isUnlocked)
+
+  val renameConsentLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+      val pending = pendingMediaRename
+      pendingMediaRename = null
+      if (result.resultCode == Activity.RESULT_OK && pending != null) {
+        kronoVm.retryPendingRename(pending)
+      } else if (pending != null) {
+        kronoVm.postMessage("Rename permission canceled")
+      }
+    }
+
+  LaunchedEffect(Unit) {
+    kronoVm.pendingRenameConsent.collect { pending ->
+      pendingMediaRename = pending
+      runCatching {
+        renameConsentLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+      }.onFailure {
+        pendingMediaRename = null
+        kronoVm.postMessage("Unable to open system rename prompt")
+      }
+    }
+  }
 
   // Google Drive OAuth2 Authorization Launcher (https://www.googleapis.com/auth/drive.file)
   val driveAuthLauncher =
@@ -329,12 +435,13 @@ fun KronoFilesApp(
             if (curPerm != prevPerm) {
               kronoVm.refreshStorageRootAndScan()
             }
+            kronoVm.onVaultOrAppResumed()
           }
           Lifecycle.Event.ON_STOP -> {
             isVaultPreviewOpen = false
             kronoVm.cleanupVaultPreviewCache()
             if (latestVaultUnlocked) {
-              kronoVm.lockVaultImmediately()
+              kronoVm.onVaultOrAppBackgrounded()
             }
           }
           else -> Unit
@@ -361,10 +468,25 @@ fun KronoFilesApp(
     }
   }
 
-  LaunchedEffect(pendingNotificationRoute) {
+  LaunchedEffect(pendingNotificationRoute, pendingNotificationVideoPath, pendingNotificationVideoPosMs) {
     val target = pendingNotificationRoute
     if (!target.isNullOrBlank()) {
       when (target) {
+        KronoNotificationHelper.ROUTE_VIDEO_PLAYER -> {
+          val vPath = pendingNotificationVideoPath
+          if (!vPath.isNullOrBlank()) {
+            playerVm.stopPlayback()
+            playerVm.clearBackgroundVideoSource()
+            navController.navigate(
+              KronoRoute.VideoPlayer(
+                videoPath = vPath,
+                startPositionMs = pendingNotificationVideoPosMs.coerceAtLeast(0L),
+              )
+            ) {
+              launchSingleTop = true
+            }
+          }
+        }
         KronoNotificationHelper.ROUTE_CLEANUP_DUPLICATES -> {
           kronoVm.runCleanupScan()
           navController.navigate(KronoRoute.SmartCleanup(initialTab = "DUPLICATES")) {
@@ -419,6 +541,47 @@ fun KronoFilesApp(
     }
   }
 
+  fun shareItems(items: List<KronoFileItem>) {
+    val valid = items.filter { !it.isDirectory }
+    if (valid.isEmpty()) return
+    if (valid.size == 1) {
+      shareItem(valid.first())
+      return
+    }
+    val uris =
+      ArrayList<Uri>(
+        valid.mapNotNull { item ->
+          val file = File(item.absolutePath)
+          if (file.exists() && file.canRead()) {
+            runCatching {
+              androidx.core.content.FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file,
+              )
+            }.getOrNull()
+          } else {
+            item.contentUri?.let { Uri.parse(it) }
+          }
+        }
+      )
+    if (uris.isEmpty()) {
+      kronoVm.postMessage("Unable to share selected files")
+      return
+    }
+    val intent =
+      Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+        type = "*/*"
+        putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+    runCatching {
+      context.startActivity(Intent.createChooser(intent, "Share ${uris.size} files"))
+    }.onFailure {
+      kronoVm.postMessage("Unable to share selected files")
+    }
+  }
+
   fun openWithExternalApp(
     filePath: String,
     contentUri: String? = null,
@@ -459,9 +622,45 @@ fun KronoFilesApp(
     }
   }
 
+  fun openGlance(item: KronoFileItem) {
+    glanceTarget = item
+    kronoVm.loadGlanceMetadata(item)
+  }
+
+  fun inspectPathWithGlance(path: String) {
+    val found =
+      allFiles.firstOrNull { it.absolutePath == path }
+        ?: File(path).takeIf { it.exists() }?.let { kronoVm.repository.toFileItem(it) }
+    if (found != null) {
+      openGlance(found)
+    } else {
+      kronoVm.postMessage("File no longer on storage")
+    }
+  }
+
   fun openAnyFile(filePath: String, kind: FileKind, contentUri: String? = null, displayName: String? = null, sizeBytes: Long? = null) {
     val file = File(filePath)
     val ext = (displayName ?: file.name).substringAfterLast('.', file.extension).lowercase()
+    if (kind != FileKind.FOLDER) {
+      val resolved =
+        allFiles.firstOrNull {
+          it.absolutePath == filePath || (contentUri != null && it.contentUri == contentUri)
+        }
+          ?: KronoFileItem(
+            id = contentUri ?: filePath,
+            name = displayName ?: file.name.ifBlank { "File" },
+            absolutePath = filePath,
+            relativePath = file.name,
+            parentRelativePath = file.parentFile?.name.orEmpty(),
+            isDirectory = false,
+            sizeBytes = sizeBytes ?: if (file.exists()) file.length() else 0L,
+            lastModifiedMs = if (file.exists()) file.lastModified() else System.currentTimeMillis(),
+            extension = ext,
+            kind = kind,
+            contentUri = contentUri,
+          )
+      kronoVm.recordFileOpened(resolved)
+    }
     when (kind) {
       FileKind.IMAGE -> {
         previewImageTarget =
@@ -488,6 +687,7 @@ fun KronoFilesApp(
       }
       FileKind.VIDEO -> {
         playerVm.stopPlayback()
+        playerVm.clearBackgroundVideoSource()
         navController.navigate(KronoRoute.VideoPlayer(videoPath = contentUri ?: filePath))
       }
       FileKind.AUDIO -> {
@@ -577,10 +777,25 @@ fun KronoFilesApp(
     when {
       currentRoute.contains("Home") -> BottomNavTab.HOME
       currentRoute.contains("AllFiles") -> BottomNavTab.ALL_FILES
+      currentRoute.contains("Calendar") -> BottomNavTab.CALENDAR
       currentRoute.contains("SmartSearch") -> BottomNavTab.SEARCH
       currentRoute.contains("SafeVault") -> BottomNavTab.VAULT
       else -> null
     }
+
+  LaunchedEffect(currentRoute) {
+    val focus =
+      when {
+        currentRoute.contains("SafeVault") -> ChronoContextFocus.VAULT
+        currentRoute.contains("SmartCleanup") || currentRoute.contains("TrashBin") -> ChronoContextFocus.CLEANUP
+        currentRoute.contains("AudioHub") || currentRoute.contains("VinylPlayer") || currentRoute.contains("VideoPlayer") ->
+          ChronoContextFocus.MEDIA
+        currentRoute.contains("DocStudio") -> ChronoContextFocus.DOCS
+        currentRoute.contains("Calendar") -> ChronoContextFocus.CALENDAR
+        else -> ChronoContextFocus.GENERAL
+      }
+    kronoVm.setContextFocus(focus)
+  }
 
   LaunchedEffect(activeBottomTab, currentRoute) {
     val inVaultPreviewRoute =
@@ -588,9 +803,12 @@ fun KronoFilesApp(
         (currentRoute.contains("VinylPlayer") ||
           currentRoute.contains("VideoPlayer") ||
           currentRoute.contains("DocStudio"))
-    if (activeBottomTab != BottomNavTab.VAULT && !inVaultPreviewRoute && latestVaultUnlocked) {
+    if (activeBottomTab == BottomNavTab.VAULT) {
+      kronoVm.onVaultOrAppResumed()
+    } else if (!inVaultPreviewRoute && latestVaultUnlocked) {
       isVaultPreviewOpen = false
-      kronoVm.lockVaultImmediately()
+      kronoVm.cleanupVaultPreviewCache()
+      kronoVm.onVaultOrAppBackgrounded()
     }
   }
 
@@ -605,6 +823,12 @@ fun KronoFilesApp(
       BottomNavTab.ALL_FILES -> {
         kronoVm.openExplorer(folderRel = "", mode = FilesViewMode.FOLDER, categoryFilter = null)
         navController.navigate(KronoRoute.AllFiles()) {
+          popUpTo(KronoRoute.Home)
+          launchSingleTop = true
+        }
+      }
+      BottomNavTab.CALENDAR -> {
+        navController.navigate(KronoRoute.Calendar) {
           popUpTo(KronoRoute.Home)
           launchSingleTop = true
         }
@@ -624,12 +848,15 @@ fun KronoFilesApp(
     }
   }
 
-  KronoObsidianBackdrop {
+  KronoObsidianBackdrop(
+    chronoMoodMode = appearancePrefs.chronoMoodMode,
+    contextFocus = activeContextFocus,
+  ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
       val showRail = maxWidth >= 840.dp && activeBottomTab != null
 
       Row(modifier = Modifier.fillMaxSize()) {
-        if (showRail && activeBottomTab != null) {
+        if (showRail) {
           GlassNavigationRail(
             selectedTab = activeBottomTab,
             onSelectTab = ::navigateBottomTab,
@@ -640,6 +867,10 @@ fun KronoFilesApp(
           NavHost(
             navController = navController,
             startDestination = KronoRoute.Home,
+            enterTransition = { fadeIn(animationSpec = tween(160)) },
+            exitTransition = { fadeOut(animationSpec = tween(160)) },
+            popEnterTransition = { fadeIn(animationSpec = tween(160)) },
+            popExitTransition = { fadeOut(animationSpec = tween(160)) },
             modifier = Modifier.fillMaxSize(),
           ) {
             composable<KronoRoute.Home> {
@@ -649,6 +880,30 @@ fun KronoFilesApp(
                 permissionState = permissionState,
                 driveSyncState = driveSyncState,
                 unreadNotifications = unreadCount,
+                pinnedItems = pinnedItems,
+                trashCount = trashItems.size,
+                chronoMoodMode = appearancePrefs.chronoMoodMode,
+                intentQueueCount = intentQueue.size,
+                safeDropCount = safeDropItems.size,
+                recentMemories = chronoMemories,
+                wifiTransferRunning = wifiTransferState.isRunning,
+                onOpenWifiTransfer = { navController.navigate(KronoRoute.WifiTransfer) },
+                onOpenFolderAnalyzer = {
+                  kronoVm.runFolderSizeAnalysis()
+                  navController.navigate(KronoRoute.FolderAnalyzer)
+                },
+                backgroundVideoSource = audioPlayerState.backgroundVideoSource,
+                onReturnToVideoFromAudio = { src ->
+                  val resumePos = audioPlayerState.positionMs.coerceAtLeast(0L)
+                  playerVm.stopPlayback()
+                  playerVm.clearBackgroundVideoSource()
+                  navController.navigate(
+                    KronoRoute.VideoPlayer(
+                      videoPath = src.videoPath,
+                      startPositionMs = resumePos,
+                    )
+                  )
+                },
                 hasBottomBar = !showRail,
                 onOpenVault = { navigateBottomTab(BottomNavTab.VAULT) },
                 onOpenNotifications = { navController.navigate(KronoRoute.Notifications) },
@@ -660,9 +915,45 @@ fun KronoFilesApp(
                   kronoVm.runCleanupScan()
                   navController.navigate(KronoRoute.SmartCleanup())
                 },
+                onOpenTrash = {
+                  navController.navigate(KronoRoute.TrashBin)
+                },
+                onOpenCalendar = { navigateBottomTab(BottomNavTab.CALENDAR) },
+                onOpenSafeDrop = { showSafeDropDialog = true },
+                onOpenIntentQueue = { showIntentQueueDialog = true },
+                onOpenChronoMemory = { showChronoMemoryDialog = true },
+                onInspectMemoryPath = ::inspectPathWithGlance,
+                onOpenPinnedItem = { pin ->
+                  if (pin.extension == "playlist" || pin.absolutePath.startsWith("playlist://")) {
+                    val playlistId =
+                      pin.relativePath.toLongOrNull()
+                        ?: pin.absolutePath.removePrefix("playlist://").toLongOrNull()
+                        ?: -1L
+                    navController.navigate(KronoRoute.AudioHub(initialPlaylistId = playlistId))
+                  } else if (pin.isDirectory) {
+                    kronoVm.openExplorer(folderRel = pin.relativePath, mode = FilesViewMode.FOLDER, categoryFilter = null)
+                    navController.navigate(KronoRoute.AllFiles(initialFolder = pin.relativePath))
+                  } else {
+                    openAnyFile(
+                      filePath = pin.absolutePath,
+                      kind = KronoStorageRepository.classifyExtension(pin.extension),
+                      contentUri = pin.contentUri,
+                      displayName = pin.name,
+                      sizeBytes = pin.sizeBytes,
+                    )
+                  }
+                },
+                onUnpinItem = { path ->
+                  if (path.startsWith("playlist://")) {
+                    kronoVm.unpinByPath(path)
+                  } else {
+                    allFiles.find { it.absolutePath == path }?.let { kronoVm.togglePinItem(it) }
+                      ?: kronoVm.unpinByPath(path)
+                  }
+                },
                 onOpenCategory = { category ->
                   when (category) {
-                    FileCategory.AUDIO -> navController.navigate(KronoRoute.AudioHub)
+                    FileCategory.AUDIO -> navController.navigate(KronoRoute.AudioHub())
                     else -> {
                       kronoVm.openExplorer(folderRel = "", mode = FilesViewMode.FOLDER, categoryFilter = category)
                       navController.navigate(
@@ -713,21 +1004,67 @@ fun KronoFilesApp(
                 onSelectLetterSpacing = { kronoVm.setLetterSpacing(it) },
                 onSetOpticalCrispness = { kronoVm.setOpticalTextCrispness(it) },
                 onSetActionSoundsEnabled = { kronoVm.setActionSoundsEnabled(it) },
+                onSelectChronoMoodMode = { kronoVm.setChronoMoodMode(it) },
+                vaultAutoLockDelay = vaultAutoLockDelay,
+                onSelectVaultAutoLockDelay = { kronoVm.setVaultAutoLockDelay(it) },
                 onResetDefaults = { kronoVm.resetAppearanceDefaults() },
+              )
+            }
+
+            composable<KronoRoute.TrashBin> {
+              TrashBinScreen(
+                trashItems = trashItems,
+                onBack = { navController.popBackStack() },
+                onRestoreItem = { kronoVm.restoreTrashItem(it) },
+                onDeleteForever = { kronoVm.deleteTrashPermanently(it) },
+                onEmptyTrash = { kronoVm.emptyTrash() },
+                onRestoreItems = { kronoVm.restoreTrashItems(it) },
+                onDeleteItemsForever = { kronoVm.deleteTrashItemsPermanently(it) },
+              )
+            }
+
+            composable<KronoRoute.WifiTransfer> {
+              WifiTransferScreen(
+                state = wifiTransferState,
+                availableFiles = allFiles,
+                onBack = { navController.popBackStack() },
+                onStartServer = { kronoVm.startWifiTransfer() },
+                onStopServer = { kronoVm.stopWifiTransfer() },
+                onAddFilesToShare = { files -> kronoVm.addFilesToWifiShare(files) },
+                onRemoveSharedFile = { path -> kronoVm.removeWifiSharedFile(path) },
+                onClearSharedFiles = { kronoVm.clearWifiSharedFiles() },
+                onClearEvents = { kronoVm.clearWifiEvents() },
+                onCopiedUrl = { kronoVm.postMessage("Copied server address to clipboard") },
+              )
+            }
+
+            composable<KronoRoute.FolderAnalyzer> {
+              FolderSizeAnalyzerScreen(
+                state = folderAnalyzerState,
+                onBack = { navController.popBackStack() },
+                onRescan = { kronoVm.runFolderSizeAnalysis() },
+                onOpenFolder = { relPath ->
+                  kronoVm.openExplorer(folderRel = relPath, mode = FilesViewMode.FOLDER, categoryFilter = null)
+                  navController.navigate(KronoRoute.AllFiles(initialFolder = relPath))
+                },
               )
             }
 
             composable<KronoRoute.AllFiles> { entry ->
               val route = entry.toRoute<KronoRoute.AllFiles>()
-              val chronosGrouped =
-                remember(explorerState.allFilesForChronos) {
-                  kronoVm.repository.groupIntoChronosBuckets(explorerState.allFilesForChronos)
-                }
               AllFilesChronosScreen(
                 state = explorerState,
-                chronosGrouped = chronosGrouped,
+                chronosGrouped = explorerState.chronosGrouped,
                 isUsingDeviceStorage = permissionState.isUsingDeviceStorage,
                 hasMediaFallbackAccess = permissionState.hasMediaFallbackAccess,
+                isGridView = explorerState.isGridView,
+                onToggleGridView = { kronoVm.toggleExplorerGridView() },
+                dateSections = explorerState.dateSections,
+                pinnedPaths = pinnedPaths,
+                onTogglePin = { kronoVm.togglePinItem(it) },
+                onMoveToTrash = { items -> kronoVm.moveToTrash(items) },
+                onOpenTrash = { navController.navigate(KronoRoute.TrashBin) },
+                trashCount = trashItems.size,
                 hasBottomBar = !showRail,
                 onNavigateBack =
                   if (route.categoryFilter != null || route.initialMode == "CHRONOS") {
@@ -738,6 +1075,8 @@ fun KronoFilesApp(
                 onSortSelect = { kronoVm.setExplorerSort(it) },
                 onToggleSelectMode = { kronoVm.toggleSelectMode() },
                 onToggleItemSelect = { kronoVm.toggleFileSelected(it) },
+                onSelectAll = { kronoVm.selectAllExplorerItems() },
+                onDeselectAll = { kronoVm.deselectAllExplorerItems() },
                 onOpenFile = { item -> openAnyFile(item.absolutePath, item.kind, item.contentUri, item.name, item.sizeBytes) },
                 onRenameFile = { item, newName -> kronoVm.renameFile(item, newName) },
                 onMoveFile = { item, target -> kronoVm.moveFile(item, target) },
@@ -748,6 +1087,48 @@ fun KronoFilesApp(
                 onLockMultipleToVault = { items -> kronoVm.lockFilesToVault(items) },
                 onShareFile = { item -> shareItem(item) },
                 onDeletePaths = { paths -> kronoVm.deleteFiles(paths) },
+                onGlanceItem = ::openGlance,
+                onStageToSafeDrop = { items -> kronoVm.stageToSafeDrop(items) },
+                onQueueIntent = { items -> queueIntentTargets = items },
+                fileTagNotes = fileTagNotes,
+                onEditTagNote = { items -> tagNoteTargets = items },
+                onShareViaWifi = { items ->
+                  kronoVm.addFilesToWifiShare(items)
+                  if (!wifiTransferState.isRunning) {
+                    kronoVm.startWifiTransfer()
+                  }
+                  navController.navigate(KronoRoute.WifiTransfer)
+                },
+                onImagesToPdf = { images -> imagesToPdfTargets = images },
+                onMergePdfs = { pdfs -> mergePdfsTargets = pdfs },
+                onSplitPdf = { pdf -> splitPdfTarget = pdf },
+                onCompressImages = { images -> compressImagesTargets = images },
+              )
+            }
+
+            composable<KronoRoute.Calendar> {
+              CalendarScreen(
+                calendarFilesByDay = calendarFilesByDay,
+                pinnedPaths = pinnedPaths,
+                hasBottomBar = !showRail,
+                onOpenFile = { item -> openAnyFile(item.absolutePath, item.kind, item.contentUri, item.name, item.sizeBytes) },
+                onGlanceItem = ::openGlance,
+                onStageToSafeDrop = { items -> kronoVm.stageToSafeDrop(items) },
+                onQueueIntent = { items -> queueIntentTargets = items },
+                onTogglePin = { item -> kronoVm.togglePinItem(item) },
+                onRenameFile = { item, newName -> kronoVm.renameFile(item, newName) },
+                onMoveFile = { item, target -> kronoVm.moveFile(item, target) },
+                onCopyFile = { item, target -> kronoVm.copyFile(item, target) },
+                onCompressItems = { items, zipName -> kronoVm.compressItems(items, zipName) },
+                onExtractArchive = { item -> kronoVm.extractArchive(item) },
+                onLockToVault = { item -> kronoVm.lockFileToVault(item) },
+                onLockMultipleToVault = { items -> kronoVm.lockFilesToVault(items) },
+                onShareFiles = { items -> shareItems(items) },
+                onMoveToTrash = { items -> kronoVm.moveToTrash(items) },
+                onDeletePaths = { paths -> kronoVm.deleteFiles(paths) },
+                allFolders = explorerState.allFolders,
+                isUsingDeviceStorage = permissionState.isUsingDeviceStorage,
+                hasMediaFallbackAccess = permissionState.hasMediaFallbackAccess,
               )
             }
 
@@ -765,7 +1146,16 @@ fun KronoFilesApp(
                 onSelectSize = { kronoVm.setSearchSizeFilter(it) },
                 onSelectDate = { kronoVm.setSearchDateFilter(it) },
                 onSelectScope = { kronoVm.setSearchScope(it, explorerState.currentFolderRel) },
+                onSelectSpecialFilter = { kronoVm.setSearchSpecialFilter(it) },
+                fileTagNotes = fileTagNotes,
+                onSelectTagFilter = { kronoVm.setSearchTagFilter(it) },
                 onOpenFile = { item -> openAnyFile(item.absolutePath, item.kind, item.contentUri, item.name, item.sizeBytes) },
+                onShareFiles = { items -> shareItems(items) },
+                onLockFilesToVault = { items -> kronoVm.lockFilesToVault(items) },
+                onMoveToTrash = { items -> kronoVm.moveToTrash(items) },
+                onGlanceItem = ::openGlance,
+                onStageToSafeDrop = { items -> kronoVm.stageToSafeDrop(items) },
+                onQueueIntent = { items -> queueIntentTargets = items },
               )
             }
 
@@ -775,6 +1165,8 @@ fun KronoFilesApp(
                 vaultItems = vaultItems,
                 availableStorageFiles = allFiles,
                 exitOnAuthFail = exitOnAuthFail,
+                vaultAutoLockDelay = vaultAutoLockDelay,
+                onSelectVaultAutoLockDelay = { kronoVm.setVaultAutoLockDelay(it) },
                 hasBottomBar = !showRail,
                 onPinDigit = { kronoVm.onPinDigitPressed(it) },
                 onPinBackspace = { kronoVm.onPinBackspace() },
@@ -786,6 +1178,9 @@ fun KronoFilesApp(
                 onLockFileIntoVault = { kronoVm.lockFileToVault(it) },
                 onUnlockVaultItem = { kronoVm.unlockVaultItem(it) },
                 onDeleteVaultItem = { kronoVm.deleteVaultItem(it) },
+                onLockFilesIntoVault = { kronoVm.lockFilesToVault(it) },
+                onUnlockVaultItems = { kronoVm.unlockVaultItems(it) },
+                onDeleteVaultItems = { kronoVm.deleteVaultItems(it) },
                 onOpenVaultItem = { item ->
                   coroutineScope.launch {
                     val decrypted = kronoVm.decryptVaultItemForPreview(item)
@@ -858,16 +1253,21 @@ fun KronoFilesApp(
                 onSelectSizeFilter = { kronoVm.setCleanupSizeFilter(it) },
                 onToggleSelectPath = { kronoVm.toggleCleanupSelection(it) },
                 onKeepCopy = { hash, path -> kronoVm.setKeepCopyForGroup(hash, path) },
+                onSelectAll = { tab -> kronoVm.selectAllCleanupForTab(tab) },
                 onDeselectAll = { kronoVm.deselectAllCleanup() },
                 onConfirmDeleteSelected = { kronoVm.deleteSelectedCleanupFiles() },
               )
             }
 
-            composable<KronoRoute.AudioHub> {
+            composable<KronoRoute.AudioHub> { entry ->
+              val route = entry.toRoute<KronoRoute.AudioHub>()
               AudioHubScreen(
                 allTracks = audioTracks,
                 playlists = playlists,
                 allPlaylistTracks = allPlaylistTracks,
+                initialPlaylistId = route.initialPlaylistId,
+                pinnedPaths = pinnedPaths,
+                onTogglePinPlaylist = { playlist, count -> kronoVm.togglePinPlaylist(playlist, count) },
                 onBack = { navController.popBackStack() },
                 onPlayTrack = { track, playlistId ->
                   val queue =
@@ -903,9 +1303,28 @@ fun KronoFilesApp(
             }
 
             composable<KronoRoute.VinylPlayer> {
+              val activeAudioPath = audioPlayerState.currentTrack?.path.orEmpty()
+              val trackBookmarks by
+                remember(activeAudioPath) {
+                  kronoVm.observeBookmarksForMedia(activeAudioPath)
+                }.collectAsStateWithLifecycle(initialValue = emptyList())
               VinylAudioPlayerScreen(
                 state = audioPlayerState,
                 favoritePaths = favoritePaths,
+                bookmarks = trackBookmarks,
+                onAddBookmark = { posMs, label ->
+                  val tr = audioPlayerState.currentTrack
+                  if (tr != null) {
+                    kronoVm.addMediaBookmark(
+                      mediaPath = tr.path,
+                      mediaName = tr.title,
+                      isVideo = false,
+                      positionMs = posMs,
+                      label = label,
+                    )
+                  }
+                },
+                onDeleteBookmark = { id -> kronoVm.deleteMediaBookmark(id) },
                 onBack = {
                   isVaultPreviewOpen = false
                   kronoVm.cleanupVaultPreviewCache()
@@ -982,13 +1401,58 @@ fun KronoFilesApp(
                   playerVm.stopPlayback()
                   kronoVm.logInactivityAlert(title)
                 },
+                onAbSetA = { playerVm.setAbPointA() },
+                onAbSetB = { playerVm.setAbPointB() },
+                onAbToggleLoop = { playerVm.toggleAbLoop() },
+                onAbClear = { playerVm.clearAbLoop() },
+                onReturnToVideo = { src ->
+                  val resumePos = audioPlayerState.positionMs.coerceAtLeast(0L)
+                  playerVm.stopPlayback()
+                  playerVm.clearBackgroundVideoSource()
+                  navController.navigate(
+                    KronoRoute.VideoPlayer(
+                      videoPath = src.videoPath,
+                      startPositionMs = resumePos,
+                    )
+                  ) {
+                    popUpTo<KronoRoute.VinylPlayer> { inclusive = true }
+                  }
+                },
               )
             }
 
             composable<KronoRoute.VideoPlayer> { entry ->
               val route = entry.toRoute<KronoRoute.VideoPlayer>()
+              val videoBookmarks by
+                remember(route.videoPath) {
+                  kronoVm.observeBookmarksForMedia(route.videoPath)
+                }.collectAsStateWithLifecycle(initialValue = emptyList())
+              val videoName = remember(route.videoPath) { File(route.videoPath).name.ifBlank { "Video" } }
               VideoPlayerScreen(
                 videoPath = route.videoPath,
+                initialStartPositionMs = route.startPositionMs,
+                bookmarks = videoBookmarks,
+                onAddBookmark = { posMs, label ->
+                  kronoVm.addMediaBookmark(
+                    mediaPath = route.videoPath,
+                    mediaName = videoName,
+                    isVideo = true,
+                    positionMs = posMs,
+                    label = label,
+                  )
+                },
+                onDeleteBookmark = { id -> kronoVm.deleteMediaBookmark(id) },
+                onMinimizeToBackgroundAudio = { vPath, vTitle, posMs, abLoopState ->
+                  playerVm.handoffVideoToBackgroundAudio(
+                    videoPath = vPath,
+                    title = vTitle,
+                    startPositionMs = posMs,
+                    abLoop = abLoopState,
+                  )
+                  navController.navigate(KronoRoute.VinylPlayer(trackPath = vPath, playlistId = -1L)) {
+                    popUpTo<KronoRoute.VideoPlayer> { inclusive = true }
+                  }
+                },
                 onClose = {
                   isVaultPreviewOpen = false
                   kronoVm.cleanupVaultPreviewCache()
@@ -1055,7 +1519,7 @@ fun KronoFilesApp(
           ) { data ->
             GlassCard(
               modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp),
-              cornerRadius = 18.dp,
+              cornerRadius = 24.dp,
               borderAccentStart = LiquidEmerald,
               borderAccentEnd = IceCyan,
               fillAlphaTop = 0.28f,
@@ -1075,17 +1539,47 @@ fun KronoFilesApp(
   }
 
   previewImageTarget?.let { target ->
-    val file = File(target.absolutePath)
+    val galleryImages =
+      remember(explorerState.items, allFiles, target) {
+        val candidateSource =
+          if (explorerState.items.any { it.kind == FileKind.IMAGE && !it.isDirectory }) {
+            explorerState.items
+          } else {
+            allFiles
+          }
+        candidateSource.filter { it.kind == FileKind.IMAGE && !it.isDirectory }
+      }
     ImagePreviewDialog(
-      file = file,
-      title = target.name,
-      contentUri = target.contentUri,
-      sizeBytes = target.sizeBytes,
-      onShare = { shareItem(target) },
+      item = target,
+      galleryItems = galleryImages,
+      onShare = { item -> shareItem(item) },
       onDismiss = {
         previewImageTarget = null
         kronoVm.cleanupVaultPreviewCache()
       },
+      onRename = { item -> photoRenameTarget = item },
+      onLockToVault = { item ->
+        kronoVm.lockFileToVault(item)
+        previewImageTarget = null
+      },
+      onMoveToTrash = { item ->
+        kronoVm.moveToTrash(listOf(item))
+      },
+    )
+  }
+
+  photoRenameTarget?.let { target ->
+    GlassTextInputDialog(
+      title = "Rename Photo",
+      label = "New Name",
+      initialValue = target.name,
+      confirmLabel = "Rename",
+      onConfirm = { newName ->
+        photoRenameTarget = null
+        previewImageTarget = null
+        kronoVm.renameFile(target, newName)
+      },
+      onDismiss = { photoRenameTarget = null },
     )
   }
 
@@ -1105,7 +1599,7 @@ fun KronoFilesApp(
     Dialog(onDismissRequest = { playerVm.markUserInteraction() }) {
       GlassCard(
         modifier = Modifier.fillMaxWidth(),
-        cornerRadius = 24.dp,
+        cornerRadius = 28.dp,
         borderAccentStart = IceCyan,
         borderAccentEnd = WarmAmber,
         fillAlphaTop = 0.30f,
@@ -1143,5 +1637,230 @@ fun KronoFilesApp(
         }
       }
     }
+  }
+
+  glanceTarget?.let { target ->
+    val targetMemories by
+      remember(target.absolutePath) {
+        kronoVm.observeMemoriesForFile(target.absolutePath)
+      }.collectAsStateWithLifecycle(initialValue = emptyList())
+    InstantGlanceDialog(
+      item = target,
+      metadata = glanceMetadata,
+      memories = targetMemories,
+      isPinned = target.absolutePath in pinnedPaths,
+      tagNote = fileTagNotes[target.absolutePath],
+      onEditTagNote = {
+        tagNoteTargets = listOf(target)
+        glanceTarget = null
+      },
+      onDismiss = { glanceTarget = null },
+      onOpen = {
+        glanceTarget = null
+        if (target.isDirectory) {
+          kronoVm.openExplorer(folderRel = target.relativePath, mode = FilesViewMode.FOLDER, categoryFilter = null)
+          navController.navigate(KronoRoute.AllFiles(initialFolder = target.relativePath))
+        } else {
+          openAnyFile(target.absolutePath, target.kind, target.contentUri, target.name, target.sizeBytes)
+        }
+      },
+      onStageToSafeDrop = {
+        kronoVm.stageToSafeDrop(listOf(target))
+        glanceTarget = null
+      },
+      onQueueIntent = {
+        queueIntentTargets = listOf(target)
+        glanceTarget = null
+      },
+      onShare = {
+        shareItem(target)
+        glanceTarget = null
+      },
+      onTogglePin = { kronoVm.togglePinItem(target) },
+    )
+  }
+
+  if (showSafeDropDialog) {
+    SafeDropTrayDialog(
+      items = safeDropItems,
+      onDismiss = { showSafeDropDialog = false },
+      onRemoveItem = { path -> kronoVm.unstageSafeDrop(path) },
+      onClearAll = { kronoVm.clearSafeDrop() },
+      onShareItems = { selected ->
+        shareItems(kronoVm.safeDropEntitiesToKronoItems(selected))
+        showSafeDropDialog = false
+      },
+      onMoveItems = { selected ->
+        safeDropMoveTargets = selected
+      },
+      onZipItems = { selected, zipName ->
+        kronoVm.compressSafeDropToZip(selected, zipName)
+        showSafeDropDialog = false
+      },
+    )
+  }
+
+  safeDropMoveTargets?.let { entities ->
+    FolderPickerDialog(
+      title = "Move ${entities.size} Staged File(s) To",
+      folders = explorerState.allFolders,
+      isUsingDeviceStorage = permissionState.isUsingDeviceStorage,
+      hasMediaFallbackAccess = permissionState.hasMediaFallbackAccess,
+      onSelectFolder = { targetRel ->
+        kronoVm.moveSafeDropToFolder(entities, targetRel)
+        safeDropMoveTargets = null
+        showSafeDropDialog = false
+      },
+      onDismiss = { safeDropMoveTargets = null },
+    )
+  }
+
+  if (showIntentQueueDialog) {
+    IntentQueueDialog(
+      entries = intentQueue,
+      onDismiss = { showIntentQueueDialog = false },
+      onExecute = { entry ->
+        val action = runCatching { IntentActionType.valueOf(entry.actionTypeName) }.getOrDefault(IntentActionType.SHARE)
+        val item = kronoVm.resolveKronoItemForIntent(entry)
+        when (action) {
+          IntentActionType.SHARE -> {
+            shareItem(item)
+            kronoVm.removeIntent(entry.id)
+          }
+          IntentActionType.ZIP -> intentZipTarget = entry to item
+          IntentActionType.VAULT -> kronoVm.completeIntentVault(entry)
+          IntentActionType.DELETE -> kronoVm.completeIntentDelete(entry)
+          IntentActionType.RENAME -> intentRenameTarget = entry to item
+          IntentActionType.MOVE -> intentMoveTarget = entry to item
+        }
+      },
+      onRemove = { id -> kronoVm.removeIntent(id) },
+      onClearAll = { kronoVm.clearIntentQueue() },
+    )
+  }
+
+  intentRenameTarget?.let { (entry, item) ->
+    GlassTextInputDialog(
+      title = "Complete Queued Rename",
+      label = "New Name",
+      initialValue = item.name,
+      confirmLabel = "Rename",
+      onConfirm = { newName ->
+        kronoVm.renameFile(item, newName)
+        kronoVm.removeIntent(entry.id)
+        intentRenameTarget = null
+      },
+      onDismiss = { intentRenameTarget = null },
+    )
+  }
+
+  intentMoveTarget?.let { (entry, item) ->
+    FolderPickerDialog(
+      title = "Move ${item.name} To",
+      folders = explorerState.allFolders,
+      isUsingDeviceStorage = permissionState.isUsingDeviceStorage,
+      hasMediaFallbackAccess = permissionState.hasMediaFallbackAccess,
+      onSelectFolder = { targetRel ->
+        kronoVm.moveFile(item, targetRel)
+        kronoVm.removeIntent(entry.id)
+        intentMoveTarget = null
+      },
+      onDismiss = { intentMoveTarget = null },
+    )
+  }
+
+  intentZipTarget?.let { (entry, item) ->
+    GlassTextInputDialog(
+      title = "Complete Queued ZIP",
+      label = "Archive Name",
+      initialValue = item.name.substringBeforeLast('.').ifBlank { "Archive" },
+      confirmLabel = "Create ZIP",
+      onConfirm = { zipName ->
+        kronoVm.completeIntentZip(entry, zipName)
+        intentZipTarget = null
+      },
+      onDismiss = { intentZipTarget = null },
+    )
+  }
+
+  queueIntentTargets?.let { targets ->
+    QueueIntentPickerDialog(
+      itemCount = targets.size,
+      onDismiss = { queueIntentTargets = null },
+      onConfirm = { actionType, note ->
+        kronoVm.enqueueIntent(targets, actionType, note)
+        queueIntentTargets = null
+      },
+    )
+  }
+
+  if (showChronoMemoryDialog) {
+    ChronoMemoryDialog(
+      memories = chronoMemories,
+      onDismiss = { showChronoMemoryDialog = false },
+      onClearAll = { kronoVm.clearChronoMemory() },
+      onInspectPath = ::inspectPathWithGlance,
+    )
+  }
+
+  tagNoteTargets?.let { targets ->
+    val existing = if (targets.size == 1) fileTagNotes[targets.first().absolutePath] else null
+    FileTagNoteEditorDialog(
+      targets = targets,
+      existingTagNote = existing,
+      onSave = { tag, note ->
+        kronoVm.saveFileTagNote(targets, tag, note)
+        tagNoteTargets = null
+      },
+      onClear = {
+        kronoVm.saveFileTagNote(targets, "", "")
+        tagNoteTargets = null
+      },
+      onDismiss = { tagNoteTargets = null },
+    )
+  }
+
+  imagesToPdfTargets?.let { images ->
+    ImagesToPdfDialog(
+      images = images,
+      onConfirm = { outName ->
+        kronoVm.createPdfFromImages(images, outName)
+        imagesToPdfTargets = null
+      },
+      onDismiss = { imagesToPdfTargets = null },
+    )
+  }
+
+  mergePdfsTargets?.let { pdfs ->
+    MergePdfsDialog(
+      pdfs = pdfs,
+      onConfirm = { outName ->
+        kronoVm.mergeSelectedPdfs(pdfs, outName)
+        mergePdfsTargets = null
+      },
+      onDismiss = { mergePdfsTargets = null },
+    )
+  }
+
+  splitPdfTarget?.let { pdf ->
+    SplitPdfDialog(
+      pdf = pdf,
+      onConfirm = { rangeSpec, outName ->
+        kronoVm.splitPdfByRange(pdf, rangeSpec, outName)
+        splitPdfTarget = null
+      },
+      onDismiss = { splitPdfTarget = null },
+    )
+  }
+
+  compressImagesTargets?.let { images ->
+    CompressImagesDialog(
+      images = images,
+      onConfirm = { preset ->
+        kronoVm.compressSelectedImages(images, preset)
+        compressImagesTargets = null
+      },
+      onDismiss = { compressImagesTargets = null },
+    )
   }
 }

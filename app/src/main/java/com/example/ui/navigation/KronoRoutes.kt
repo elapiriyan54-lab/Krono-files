@@ -19,6 +19,8 @@ sealed interface KronoRoute {
   @Serializable
   data class SmartSearch(val scopeFolder: String = "") : KronoRoute
 
+  @Serializable data object Calendar : KronoRoute
+
   @Serializable data object SafeVault : KronoRoute
 
   @Serializable data object Notifications : KronoRoute
@@ -26,7 +28,8 @@ sealed interface KronoRoute {
   @Serializable
   data class SmartCleanup(val initialTab: String = "DUPLICATES") : KronoRoute
 
-  @Serializable data object AudioHub : KronoRoute
+  @Serializable
+  data class AudioHub(val initialPlaylistId: Long = -1L) : KronoRoute
 
   @Serializable
   data class VinylPlayer(
@@ -35,7 +38,10 @@ sealed interface KronoRoute {
   ) : KronoRoute
 
   @Serializable
-  data class VideoPlayer(val videoPath: String) : KronoRoute
+  data class VideoPlayer(
+    val videoPath: String,
+    val startPositionMs: Long = 0L,
+  ) : KronoRoute
 
   @Serializable
   data class DocStudio(
@@ -43,4 +49,10 @@ sealed interface KronoRoute {
     val newExtension: String = "txt",
     val targetFolder: String = "Documents",
   ) : KronoRoute
+
+  @Serializable data object TrashBin : KronoRoute
+
+  @Serializable data object WifiTransfer : KronoRoute
+
+  @Serializable data object FolderAnalyzer : KronoRoute
 }

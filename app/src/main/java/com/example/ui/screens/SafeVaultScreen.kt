@@ -1,12 +1,16 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
@@ -31,8 +35,10 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -44,6 +50,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import com.example.ui.icons.rounded.Checklist
 import com.example.ui.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
 import com.example.ui.icons.rounded.LockOpen
@@ -79,33 +86,31 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import com.example.data.local.VaultItemEntity
 import com.example.data.storage.KronoStorageRepository
 import com.example.model.BiometricVisualState
 import com.example.model.KronoFileItem
+import com.example.model.VaultAutoLockDelay
 import com.example.ui.components.GlassBubbleButton
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassChip
 import com.example.ui.components.GlassConfirmDialog
 import com.example.ui.components.GlassTextInputDialog
 import com.example.ui.components.LiquidGlassActionButton
+import com.example.ui.components.LiquidGlassCheckboxOrb
 import com.example.ui.components.LiquidGlassFrostedButton
 import com.example.ui.components.LiquidGlassIconOrb
 import com.example.ui.theme.DeepSapphire
 import com.example.ui.theme.ElectricBlue
-import com.example.ui.theme.FrostedPearl
+import com.example.ui.theme.GlassShadowDeep
+import com.example.ui.theme.GlassSurfaceBase
 import com.example.ui.theme.IceCyan
+import com.example.ui.theme.LiquidEmerald
 import com.example.ui.theme.MoltenAmber
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonGreen
 import com.example.ui.theme.NeonRed
 import com.example.ui.theme.NeonViolet
-import com.example.ui.theme.ObsidianDeep
-import com.example.ui.theme.ObsidianElevated
-import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.PrismaticViolet
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
@@ -139,14 +144,41 @@ fun SafeVaultScreen(
   onUpdatePin: (String) -> Unit,
   onConsumeExitOnAuthFail: () -> Unit,
   onCloseVaultFlowOnAuthFail: () -> Unit,
+  onLockFilesIntoVault: (List<KronoFileItem>) -> Unit = { files -> files.forEach(onLockFileIntoVault) },
+  onUnlockVaultItems: (List<VaultItemEntity>) -> Unit = { items -> items.forEach(onUnlockVaultItem) },
+  onDeleteVaultItems: (List<VaultItemEntity>) -> Unit = { items -> items.forEach(onDeleteVaultItem) },
+  vaultAutoLockDelay: VaultAutoLockDelay = VaultAutoLockDelay.IMMEDIATE,
+  onSelectVaultAutoLockDelay: (VaultAutoLockDelay) -> Unit = {},
   hasBottomBar: Boolean = true,
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
   var showAddFilePicker by remember { mutableStateOf(false) }
+  var selectedPickerPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
   var showChangePinDialog by remember { mutableStateOf(false) }
   var autoPromptTriggered by remember { mutableStateOf(false) }
   var deleteVaultTarget by remember { mutableStateOf<VaultItemEntity?>(null) }
+  var vaultSelectMode by remember { mutableStateOf(false) }
+  var selectedVaultIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+  var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+
+  val lockableFiles = remember(availableStorageFiles) { availableStorageFiles.filter { !it.isDirectory } }
+
+  LaunchedEffect(vaultItems) {
+    if (vaultItems.isEmpty()) {
+      vaultSelectMode = false
+      selectedVaultIds = emptySet()
+    } else {
+      val valid = vaultItems.mapTo(HashSet()) { it.id }
+      val pruned = selectedVaultIds.intersect(valid)
+      if (pruned.size != selectedVaultIds.size) selectedVaultIds = pruned
+    }
+  }
+
+  BackHandler(enabled = vaultState.isUnlocked && vaultSelectMode) {
+    vaultSelectMode = false
+    selectedVaultIds = emptySet()
+  }
 
   fun launchBiometricPrompt() {
     val activity = context as? FragmentActivity ?: return
@@ -277,7 +309,7 @@ fun SafeVaultScreen(
         modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth(),
       )
 
-      // Glassmorphism PIN Keypad
+      // Claymorphism PIN Keypad
       GlassCard(
         modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth(),
         cornerRadius = 24.dp,
@@ -301,39 +333,31 @@ fun SafeVaultScreen(
             style = MaterialTheme.typography.titleSmall,
             color = if (!vaultState.hasPinConfigured) IceCyan else TextSecondary,
           )
-          // 3D Liquid Glass PIN Dot Orbs
+          // 3D Claymorphism PIN Dot Wells
           Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             repeat(4) { idx ->
               val filled = idx < vaultState.pinInput.length
               Box(
                 modifier =
                   Modifier.size(18.dp)
-                    .drawBehind {
-                      if (filled) {
-                        drawCircle(
-                          brush = Brush.radialGradient(listOf(IceCyan.copy(alpha = 0.45f), Color.Transparent)),
-                          radius = size.minDimension * 0.9f,
-                        )
-                      }
-                    }
                     .clip(CircleShape)
                     .background(
                       if (filled) {
                         Brush.radialGradient(
-                          listOf(FrostedPearl, IceCyan, DeepSapphire),
+                          listOf(Color.White, IceCyan, DeepSapphire),
                           center = Offset(5f, 5f),
                         )
                       } else {
                         Brush.radialGradient(
-                          listOf(FrostedPearl.copy(alpha = 0.20f), Color(0xFF0E3744).copy(alpha = 0.48f)),
+                          listOf(com.example.ui.theme.ClayRecessedWell, com.example.ui.theme.GlassLowerDepth),
                           center = Offset(5f, 5f),
                         )
                       }
                     )
                     .border(
                       1.4.dp,
-                      if (filled) Brush.linearGradient(listOf(FrostedPearl, IceCyan))
-                      else Brush.linearGradient(listOf(FrostedPearl.copy(alpha = 0.48f), IceCyan.copy(alpha = 0.35f))),
+                      if (filled) Brush.linearGradient(listOf(Color.White, IceCyan))
+                      else Brush.linearGradient(listOf(GlassShadowDeep.copy(alpha = 0.45f), Color.White)),
                       CircleShape,
                     )
               )
@@ -390,150 +414,331 @@ fun SafeVaultScreen(
     }
   } else {
     // 2. UNLOCKED VAULT VIEW
-    Column(
-      modifier =
-        modifier
-          .fillMaxSize()
-          .statusBarsPadding()
-          .widthIn(max = 980.dp)
-          .padding(top = 12.dp),
-      horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-      Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Box(modifier = modifier.fillMaxSize()) {
+      Column(
+        modifier =
+          Modifier.fillMaxSize()
+            .statusBarsPadding()
+            .widthIn(max = 980.dp)
+            .align(Alignment.TopCenter)
+            .padding(top = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
       ) {
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            "Safe Vault Unlocked",
-            style = MaterialTheme.typography.headlineSmall,
-            color = NeonGreen,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-          Text(
-            "${vaultItems.size} private file(s) isolated",
-            style = MaterialTheme.typography.bodySmall,
-            color = TextSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          GlassBubbleButton(
-            icon = Icons.Rounded.Pin,
-            contentDescription = "Change PIN",
-            onClick = { showChangePinDialog = true },
-            tint = NeonCyan,
-          )
-          GlassBubbleButton(
-            icon = Icons.Rounded.Add,
-            contentDescription = "Add File to Vault",
-            onClick = { showAddFilePicker = true },
-            tint = WarmAmber,
-            modifier = Modifier.testTag("vault_add_file"),
-          )
-          GlassBubbleButton(
-            icon = Icons.Rounded.Lock,
-            contentDescription = "Lock Vault Immediately",
-            onClick = onLockVaultNow,
-            tint = NeonRed,
-            accentStart = NeonRed,
-            accentEnd = NeonViolet,
-            soundCue = KronoSoundCue.DESTRUCTIVE,
-            modifier = Modifier.testTag("vault_lock_now"),
-          )
-        }
-      }
-
-      Spacer(modifier = Modifier.height(14.dp))
-
-      if (vaultItems.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-          GlassCard(modifier = Modifier.fillMaxWidth()) {
-            Column(
-              modifier = Modifier.fillMaxWidth().padding(28.dp),
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-              Icon(Icons.Rounded.LockOpen, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(40.dp))
-              Text("Vault is Empty", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-              Text(
-                "Tap + above or choose 'Lock to Safe Vault' from any file's menu.",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary,
-                textAlign = TextAlign.Center,
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              "Safe Vault Unlocked",
+              style = MaterialTheme.typography.headlineSmall,
+              color = NeonGreen,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              "${vaultItems.size} private file(s) isolated",
+              style = MaterialTheme.typography.bodySmall,
+              color = TextSecondary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (vaultItems.isNotEmpty()) {
+              GlassBubbleButton(
+                icon = Icons.Rounded.Checklist,
+                contentDescription = if (vaultSelectMode) "Exit Selection Mode" else "Select Vault Files",
+                onClick = {
+                  vaultSelectMode = !vaultSelectMode
+                  if (!vaultSelectMode) selectedVaultIds = emptySet()
+                },
+                isActive = vaultSelectMode,
+                tint = if (vaultSelectMode) Color.White else IceCyan,
+                accentStart = PrismaticViolet,
+                accentEnd = IceCyan,
+                soundCue = KronoSoundCue.TOGGLE,
+                modifier = Modifier.testTag("vault_select_mode_button"),
               )
-              LiquidGlassActionButton(
-                onClick = { showAddFilePicker = true },
-                accentStart = IceCyan,
-                accentEnd = DeepSapphire,
+            }
+            GlassBubbleButton(
+              icon = Icons.Rounded.Pin,
+              contentDescription = "Change PIN",
+              onClick = { showChangePinDialog = true },
+              tint = NeonCyan,
+            )
+            GlassBubbleButton(
+              icon = Icons.Rounded.Add,
+              contentDescription = "Add File to Vault",
+              onClick = {
+                selectedPickerPaths = emptySet()
+                showAddFilePicker = true
+              },
+              tint = WarmAmber,
+              modifier = Modifier.testTag("vault_add_file"),
+            )
+            GlassBubbleButton(
+              icon = Icons.Rounded.Lock,
+              contentDescription = "Lock Vault Immediately",
+              onClick = {
+                vaultSelectMode = false
+                selectedVaultIds = emptySet()
+                onLockVaultNow()
+              },
+              tint = NeonRed,
+              accentStart = NeonRed,
+              accentEnd = NeonViolet,
+              soundCue = KronoSoundCue.DESTRUCTIVE,
+              modifier = Modifier.testTag("vault_lock_now"),
+            )
+          }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        LazyRow(
+          modifier = Modifier.fillMaxWidth().testTag("vault_autolock_row"),
+          contentPadding = PaddingValues(horizontal = 16.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          item {
+            Text(
+              text = "Auto-Lock:",
+              style = MaterialTheme.typography.labelMedium,
+              color = TextSecondary,
+            )
+          }
+          items(VaultAutoLockDelay.entries, key = { it.name }) { option ->
+            GlassChip(
+              label = option.label,
+              selected = vaultAutoLockDelay == option,
+              onClick = { onSelectVaultAutoLockDelay(option) },
+              accentColor = IceCyan,
+              soundCue = KronoSoundCue.TOGGLE,
+              modifier = Modifier.testTag("vault_autolock_${option.name.lowercase()}"),
+            )
+          }
+        }
+
+        if (vaultSelectMode && vaultItems.isNotEmpty()) {
+          Spacer(modifier = Modifier.height(10.dp))
+          GlassCard(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("vault_select_toolbar"),
+            cornerRadius = 22.dp,
+            borderAccentStart = PrismaticViolet.copy(alpha = 0.55f),
+            borderAccentEnd = IceCyan.copy(alpha = 0.48f),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Text(
+                text = "${selectedVaultIds.size} selected",
+                style = MaterialTheme.typography.titleSmall,
+                color = TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+              )
+              GlassChip(
+                label = "Select All",
+                selected = true,
+                onClick = { selectedVaultIds = vaultItems.mapTo(HashSet()) { it.id } },
+                accentColor = IceCyan,
+                modifier = Modifier.testTag("vault_select_all_button"),
+              )
+              if (selectedVaultIds.isNotEmpty()) {
+                GlassChip(
+                  label = "Deselect All",
+                  selected = false,
+                  onClick = { selectedVaultIds = emptySet() },
+                  accentColor = PrismaticViolet,
+                  modifier = Modifier.testTag("vault_deselect_all_button"),
+                )
+              }
+              GlassChip(
+                label = "Done",
+                selected = false,
+                onClick = {
+                  vaultSelectMode = false
+                  selectedVaultIds = emptySet()
+                },
+                accentColor = WarmGold,
+                soundCue = KronoSoundCue.BACK,
+                modifier = Modifier.testTag("vault_select_done_button"),
+              )
+            }
+          }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        if (vaultItems.isEmpty()) {
+          Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+              Column(
+                modifier = Modifier.fillMaxWidth().padding(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
               ) {
-                Text("Add Files Now", fontWeight = FontWeight.Bold)
+                Icon(Icons.Rounded.LockOpen, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(40.dp))
+                Text("Vault is Empty", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                Text(
+                  "Tap + above or choose 'Lock to Safe Vault' from any file's menu.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = TextSecondary,
+                  textAlign = TextAlign.Center,
+                )
+                LiquidGlassActionButton(
+                  onClick = {
+                    selectedPickerPaths = emptySet()
+                    showAddFilePicker = true
+                  },
+                  accentStart = IceCyan,
+                  accentEnd = DeepSapphire,
+                ) {
+                  Text("Add Files Now", fontWeight = FontWeight.Bold)
+                }
+              }
+            }
+          }
+        } else {
+          val extraBatchClearance = if (vaultSelectMode && selectedVaultIds.isNotEmpty()) 84.dp else 0.dp
+          LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding =
+              PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                bottom = navBottom + (if (hasBottomBar) 136.dp else 28.dp) + extraBatchClearance,
+              ),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            items(vaultItems, key = { it.id }) { item ->
+              val kind = KronoStorageRepository.classifyExtension(item.extension)
+              val accent = FormatUtils.accentForKind(kind)
+              val isSelected = item.id in selectedVaultIds
+              fun toggleSelect() {
+                selectedVaultIds =
+                  if (isSelected) selectedVaultIds - item.id
+                  else selectedVaultIds + item.id
+              }
+              GlassCard(
+                modifier = Modifier.fillMaxWidth().testTag("vault_item_${item.id}"),
+                cornerRadius = 24.dp,
+                borderAccentStart = if (vaultSelectMode && isSelected) IceCyan else accent.copy(alpha = 0.55f),
+                borderAccentEnd = if (vaultSelectMode && isSelected) LiquidEmerald else PrismaticViolet.copy(alpha = 0.38f),
+                onClick = if (vaultSelectMode) ::toggleSelect else { { onOpenVaultItem(item) } },
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth().padding(12.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                  if (vaultSelectMode) {
+                    LiquidGlassCheckboxOrb(
+                      checked = isSelected,
+                      onCheckedChange = { toggleSelect() },
+                      accent = IceCyan,
+                      contentDescription = "Select ${item.fileName}",
+                      modifier = Modifier.testTag("vault_checkbox_${item.id}"),
+                    )
+                  }
+                  LiquidGlassIconOrb(
+                    icon = FormatUtils.iconForKind(kind),
+                    contentDescription = null,
+                    accent = accent,
+                    secondaryAccent = if (accent == WarmAmber) WarmGold else ElectricBlue,
+                    boxSize = 46.dp,
+                    iconSize = 24.dp,
+                    cornerRadius = 14.dp,
+                  )
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      item.fileName,
+                      style = MaterialTheme.typography.titleSmall,
+                      color = TextPrimary,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                      "${FormatUtils.formatBytes(item.sizeBytes)} • From ${item.originalRelativePath}",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = TextSecondary,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                  if (!vaultSelectMode) {
+                    GlassBubbleButton(
+                      icon = Icons.Rounded.LockOpen,
+                      contentDescription = "Unlock & Export back to Storage",
+                      onClick = { onUnlockVaultItem(item) },
+                      tint = NeonCyan,
+                    )
+                    GlassBubbleButton(
+                      icon = Icons.Rounded.Delete,
+                      contentDescription = "Delete from Vault",
+                      onClick = { deleteVaultTarget = item },
+                      tint = NeonRed,
+                    )
+                  }
+                }
               }
             }
           }
         }
-      } else {
-        LazyColumn(
-          modifier = Modifier.fillMaxSize(),
-          contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = navBottom + if (hasBottomBar) 136.dp else 28.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp),
+      }
+
+      if (vaultSelectMode && selectedVaultIds.isNotEmpty()) {
+        val selectedItems = remember(vaultItems, selectedVaultIds) { vaultItems.filter { it.id in selectedVaultIds } }
+        GlassCard(
+          modifier =
+            Modifier.align(Alignment.BottomCenter)
+              .widthIn(max = 520.dp)
+              .fillMaxWidth()
+              .padding(
+                start = 16.dp,
+                end = 16.dp,
+                bottom = navBottom + if (hasBottomBar) 96.dp else 18.dp,
+              )
+              .testTag("vault_batch_bar"),
+          cornerRadius = 26.dp,
+          borderAccentStart = IceCyan.copy(alpha = 0.65f),
+          borderAccentEnd = LiquidEmerald.copy(alpha = 0.55f),
+          fillAlphaTop = 0.24f,
+          fillAlphaBottom = 0.14f,
         ) {
-          items(vaultItems, key = { it.id }) { item ->
-            val kind = KronoStorageRepository.classifyExtension(item.extension)
-            val accent = FormatUtils.accentForKind(kind)
-            GlassCard(
-              modifier = Modifier.fillMaxWidth(),
-              cornerRadius = 18.dp,
-              borderAccentStart = accent.copy(alpha = 0.65f),
-              borderAccentEnd = PrismaticViolet.copy(alpha = 0.45f),
-              onClick = { onOpenVaultItem(item) },
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            LiquidGlassFrostedButton(
+              onClick = { showBatchDeleteConfirm = true },
+              contentColor = NeonRed,
+              soundCue = KronoSoundCue.DESTRUCTIVE,
+              modifier = Modifier.weight(1f).testTag("vault_batch_delete"),
             ) {
-              Row(
-                modifier = Modifier.fillMaxWidth().padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-              ) {
-                LiquidGlassIconOrb(
-                  icon = FormatUtils.iconForKind(kind),
-                  contentDescription = null,
-                  accent = accent,
-                  secondaryAccent = if (accent == WarmAmber) WarmGold else ElectricBlue,
-                  boxSize = 46.dp,
-                  iconSize = 24.dp,
-                  cornerRadius = 14.dp,
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(
-                    item.fileName,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                  Text(
-                    "${FormatUtils.formatBytes(item.sizeBytes)} • From ${item.originalRelativePath}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                }
-                GlassBubbleButton(
-                  icon = Icons.Rounded.LockOpen,
-                  contentDescription = "Unlock & Export back to Storage",
-                  onClick = { onUnlockVaultItem(item) },
-                  tint = NeonCyan,
-                )
-                GlassBubbleButton(
-                  icon = Icons.Rounded.Delete,
-                  contentDescription = "Delete from Vault",
-                  onClick = { deleteVaultTarget = item },
-                  tint = NeonRed,
-                )
-              }
+              Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text("Delete (${selectedItems.size})")
+            }
+            LiquidGlassActionButton(
+              onClick = {
+                onUnlockVaultItems(selectedItems)
+                vaultSelectMode = false
+                selectedVaultIds = emptySet()
+              },
+              accentStart = LiquidEmerald,
+              accentEnd = IceCyan,
+              modifier = Modifier.weight(1f).testTag("vault_batch_unlock"),
+            ) {
+              Icon(Icons.Rounded.LockOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text("Unlock (${selectedItems.size})", fontWeight = FontWeight.Bold)
             }
           }
         }
@@ -545,13 +750,43 @@ fun SafeVaultScreen(
     Dialog(onDismissRequest = { showAddFilePicker = false }) {
       GlassCard(
         modifier = Modifier.fillMaxWidth(),
-        cornerRadius = 24.dp,
+        cornerRadius = 28.dp,
         fillAlphaTop = 0.22f,
         fillAlphaBottom = 0.1f,
       ) {
         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-          Text("Lock File into Safe Vault", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
-          if (availableStorageFiles.isEmpty()) {
+          Text("Lock Files into Safe Vault", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+          if (lockableFiles.isNotEmpty()) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Text(
+                text = "${selectedPickerPaths.size}/${lockableFiles.size} selected",
+                style = MaterialTheme.typography.labelLarge,
+                color = IceCyan,
+                modifier = Modifier.weight(1f),
+              )
+              GlassChip(
+                label = "Select All",
+                selected = selectedPickerPaths.size == lockableFiles.size,
+                onClick = { selectedPickerPaths = lockableFiles.mapTo(HashSet()) { it.absolutePath } },
+                accentColor = IceCyan,
+                modifier = Modifier.testTag("vault_picker_select_all"),
+              )
+              if (selectedPickerPaths.isNotEmpty()) {
+                GlassChip(
+                  label = "Clear",
+                  selected = false,
+                  onClick = { selectedPickerPaths = emptySet() },
+                  accentColor = PrismaticViolet,
+                  modifier = Modifier.testTag("vault_picker_clear"),
+                )
+              }
+            }
+          }
+          if (lockableFiles.isEmpty()) {
             Box(
               modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
               contentAlignment = Alignment.Center,
@@ -568,25 +803,34 @@ fun SafeVaultScreen(
               modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
               verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-              items(availableStorageFiles, key = { it.id }) { file ->
+              items(lockableFiles, key = { it.id }) { file ->
                 val accent = FormatUtils.accentForKind(file.kind)
+                val checked = file.absolutePath in selectedPickerPaths
+                fun togglePickerItem() {
+                  selectedPickerPaths =
+                    if (checked) selectedPickerPaths - file.absolutePath
+                    else selectedPickerPaths + file.absolutePath
+                }
                 GlassCard(
-                  modifier = Modifier.fillMaxWidth(),
-                  cornerRadius = 16.dp,
-                  borderAccentStart = accent.copy(alpha = 0.55f),
-                  borderAccentEnd = IceCyan.copy(alpha = 0.4f),
+                  modifier = Modifier.fillMaxWidth().testTag("vault_picker_item_${file.name}"),
+                  cornerRadius = 22.dp,
+                  borderAccentStart = if (checked) IceCyan else accent.copy(alpha = 0.52f),
+                  borderAccentEnd = if (checked) LiquidEmerald else IceCyan.copy(alpha = 0.36f),
                   fillAlphaTop = 0.16f,
                   fillAlphaBottom = 0.08f,
-                  onClick = {
-                    showAddFilePicker = false
-                    onLockFileIntoVault(file)
-                  },
+                  onClick = ::togglePickerItem,
                 ) {
                   Row(
-                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                   ) {
+                    LiquidGlassCheckboxOrb(
+                      checked = checked,
+                      onCheckedChange = { togglePickerItem() },
+                      accent = IceCyan,
+                      contentDescription = "Select ${file.name}",
+                    )
                     LiquidGlassIconOrb(
                       icon = FormatUtils.iconForKind(file.kind),
                       contentDescription = null,
@@ -604,9 +848,34 @@ fun SafeVaultScreen(
               }
             }
           }
-          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
             LiquidGlassFrostedButton(onClick = { showAddFilePicker = false }) {
-              Text("Close", color = TextPrimary)
+              Text("Cancel", color = TextPrimary)
+            }
+            if (lockableFiles.isNotEmpty()) {
+              LiquidGlassActionButton(
+                onClick = {
+                  val chosen = lockableFiles.filter { it.absolutePath in selectedPickerPaths }
+                  showAddFilePicker = false
+                  selectedPickerPaths = emptySet()
+                  onLockFilesIntoVault(chosen)
+                },
+                enabled = selectedPickerPaths.isNotEmpty(),
+                accentStart = IceCyan,
+                accentEnd = DeepSapphire,
+                modifier = Modifier.testTag("vault_picker_confirm"),
+              ) {
+                Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                  text = if (selectedPickerPaths.isEmpty()) "Lock" else "Lock (${selectedPickerPaths.size})",
+                  fontWeight = FontWeight.Bold,
+                )
+              }
             }
           }
         }
@@ -639,6 +908,23 @@ fun SafeVaultScreen(
         onDeleteVaultItem(item)
       },
       onDismiss = { deleteVaultTarget = null },
+    )
+  }
+
+  if (showBatchDeleteConfirm) {
+    val selectedItems = vaultItems.filter { it.id in selectedVaultIds }
+    GlassConfirmDialog(
+      title = "Delete Selected Vault Files?",
+      message = "Permanently erase ${selectedItems.size} selected file(s) from Safe Vault? This cannot be undone.",
+      confirmLabel = "Delete Forever",
+      isDestructive = true,
+      onConfirm = {
+        showBatchDeleteConfirm = false
+        onDeleteVaultItems(selectedItems)
+        vaultSelectMode = false
+        selectedVaultIds = emptySet()
+      },
+      onDismiss = { showBatchDeleteConfirm = false },
     )
   }
 }
@@ -695,51 +981,51 @@ private fun SideSensorFingerprintIndicator(
           val radius = size.minDimension / 2f
           val center = Offset(size.width / 2f, size.height / 2f)
           val domeRadius = radius * 0.84f
-          // Floating drop shadow
+          // Soft clay drop shadow + top-left lift
           drawCircle(
-            brush = Brush.radialGradient(listOf(Color.Black.copy(alpha = 0.76f), Color.Transparent)),
-            radius = domeRadius * 1.18f,
-            center = Offset(center.x, center.y + 4.dp.toPx()),
+            brush = Brush.radialGradient(listOf(GlassShadowDeep.copy(alpha = 0.36f), Color.Transparent)),
+            radius = domeRadius * 1.16f,
+            center = Offset(center.x + 3.dp.toPx(), center.y + 5.dp.toPx()),
           )
-          // Pulsing outer refraction halo
+          // Subtle active pulse halo
           drawCircle(
-            brush = Brush.radialGradient(listOf(activeColor.copy(alpha = 0.34f * pulse), Color.Transparent)),
+            brush = Brush.radialGradient(listOf(activeColor.copy(alpha = 0.22f * pulse), Color.Transparent)),
             radius = radius,
             center = center,
           )
-          // Convex 3D Liquid Glass orb fill
+          // Inflated 3D pastel clay sensor dome
           drawCircle(
             brush =
               Brush.radialGradient(
                 colors =
                   listOf(
-                    FrostedPearl.copy(alpha = 0.36f),
-                    activeColor.copy(alpha = 0.36f),
-                    Color(0xFF194B5C).copy(alpha = 0.50f),
-                    Color(0xFF0A2B36).copy(alpha = 0.56f),
+                    Color.White,
+                    GlassSurfaceBase,
+                    activeColor.copy(alpha = 0.16f),
+                    com.example.ui.theme.GlassLowerDepth,
                   ),
                 center = Offset(size.width * 0.34f, size.height * 0.30f),
-                radius = domeRadius * 1.4f,
+                radius = domeRadius * 1.38f,
               ),
             radius = domeRadius,
             center = center,
           )
-          // Crisp top-left Frosted Pearl specular crescent
+          // Soft top-left inner white cushion sheen
           drawArc(
-            brush = Brush.linearGradient(listOf(FrostedPearl.copy(alpha = 0.78f), FrostedPearl.copy(alpha = 0.08f))),
+            brush = Brush.linearGradient(listOf(Color.White, Color.White.copy(alpha = 0.15f))),
             startAngle = 192f,
             sweepAngle = 92f,
             useCenter = false,
-            topLeft = Offset(center.x - domeRadius * 0.88f, center.y - domeRadius * 0.88f),
-            size = androidx.compose.ui.geometry.Size(domeRadius * 1.76f, domeRadius * 1.76f),
+            topLeft = Offset(center.x - domeRadius * 0.86f, center.y - domeRadius * 0.86f),
+            size = androidx.compose.ui.geometry.Size(domeRadius * 1.72f, domeRadius * 1.72f),
             style = Stroke(width = 2.6.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round),
           )
-          // Outer double-bevel refractive rim
+          // Tactile status rim
           drawCircle(
-            brush = Brush.linearGradient(listOf(FrostedPearl.copy(alpha = 0.72f), activeColor, NeonViolet)),
+            brush = Brush.linearGradient(listOf(Color.White, activeColor.copy(alpha = 0.72f), NeonViolet.copy(alpha = 0.45f))),
             radius = domeRadius,
             center = center,
-            style = Stroke(width = 2.8.dp.toPx()),
+            style = Stroke(width = 2.4.dp.toPx()),
           )
         }
         Icon(
@@ -796,28 +1082,20 @@ private fun PinGlassKey(label: String, onClick: () -> Unit) {
         .drawBehind {
           val radius = size.minDimension / 2f
           val center = Offset(size.width / 2f, size.height / 2f)
-          // Floating drop shadow
+          // Soft outer clay lift + cool slate shadow
           drawCircle(
-            brush = Brush.radialGradient(listOf(Color.Black.copy(alpha = 0.8f), Color.Transparent)),
-            radius = radius * 1.2f,
-            center = Offset(center.x, center.y + 4.dp.toPx() * (1f - 0.35f * pressHighlight)),
+            color = Color.White.copy(alpha = 0.85f),
+            radius = radius * 1.04f,
+            center = Offset(center.x - 1.5.dp.toPx(), center.y - 2.dp.toPx()),
           )
-          // Subtle cyan-amber refraction aura on press
           drawCircle(
-            brush =
-              Brush.radialGradient(
-                listOf(
-                  IceCyan.copy(alpha = 0.14f + 0.22f * pressHighlight),
-                  WarmGold.copy(alpha = 0.08f + 0.12f * pressHighlight),
-                  Color.Transparent,
-                )
-              ),
-            radius = radius * 1.24f,
-            center = center,
+            brush = Brush.radialGradient(listOf(GlassShadowDeep.copy(alpha = 0.38f), Color.Transparent)),
+            radius = radius * 1.18f,
+            center = Offset(center.x + 2.dp.toPx(), center.y + 4.dp.toPx() * (1f - 0.35f * pressHighlight)),
           )
         }
         .clip(CircleShape)
-        .background(Color(0xFF0A2B36).copy(alpha = 0.42f))
+        .background(GlassSurfaceBase)
         .drawBehind {
           val r = size.minDimension / 2f
           val center = Offset(size.width / 2f, size.height / 2f)
@@ -826,20 +1104,20 @@ private fun PinGlassKey(label: String, onClick: () -> Unit) {
               Brush.radialGradient(
                 colors =
                   listOf(
-                    FrostedPearl.copy(alpha = 0.34f + 0.16f * pressHighlight),
-                    IceCyan.copy(alpha = 0.24f),
-                    Color(0xFF194B5C).copy(alpha = 0.50f),
-                    Color(0xFF092834).copy(alpha = 0.62f),
+                    Color.White,
+                    GlassSurfaceBase,
+                    if (pressHighlight > 0.1f) IceCyan.copy(alpha = 0.22f * pressHighlight) else com.example.ui.theme.GlassLowerDepth,
+                    com.example.ui.theme.GlassLowerDepth,
                   ),
                 center = Offset(size.width * 0.33f, size.height * 0.28f),
-                radius = r * 1.4f,
+                radius = r * 1.38f,
               ),
             radius = r,
             center = center,
           )
-          // Top-left Frosted Pearl specular meniscus
+          // Top-left soft white inner clay cushion
           drawArc(
-            color = FrostedPearl.copy(alpha = 0.65f + 0.2f * pressHighlight),
+            color = Color.White.copy(alpha = 0.90f),
             startAngle = 198f,
             sweepAngle = 86f,
             useCenter = false,
@@ -847,20 +1125,20 @@ private fun PinGlassKey(label: String, onClick: () -> Unit) {
             topLeft = Offset(3.dp.toPx(), 3.dp.toPx()),
             size = Size(size.width - 6.dp.toPx(), size.height - 6.dp.toPx()),
           )
-          // Bottom-right warm gold edge bounce
+          // Bottom-right subtle recessed clay rim
           drawArc(
-            color = WarmGold.copy(alpha = 0.30f + 0.25f * pressHighlight),
+            color = GlassShadowDeep.copy(alpha = 0.30f + 0.15f * pressHighlight),
             startAngle = 20f,
-            sweepAngle = 68f,
+            sweepAngle = 72f,
             useCenter = false,
-            style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round),
+            style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round),
             topLeft = Offset(3.dp.toPx(), 3.dp.toPx()),
             size = Size(size.width - 6.dp.toPx(), size.height - 6.dp.toPx()),
           )
         }
         .border(
           1.2.dp,
-          Brush.linearGradient(listOf(FrostedPearl.copy(alpha = 0.65f), IceCyan.copy(alpha = 0.78f), WarmGold.copy(alpha = 0.65f))),
+          Brush.linearGradient(listOf(Color.White, GlassShadowDeep.copy(alpha = 0.28f))),
           CircleShape,
         )
         .clickable(

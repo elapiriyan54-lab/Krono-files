@@ -4,7 +4,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
@@ -12,36 +12,36 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 private fun buildKronoColorScheme(textColors: KronoTextColors): ColorScheme =
-  darkColorScheme(
+  lightColorScheme(
     primary = IceCyan,
-    onPrimary = ObsidianDeep,
-    primaryContainer = Color(0xFF0B4666),
-    onPrimaryContainer = NeonCyanSoft,
+    onPrimary = FrostedPearl,
+    primaryContainer = CrystalHighlight,
+    onPrimaryContainer = ActiveAccentCyan,
     secondary = PrismaticViolet,
-    onSecondary = textColors.primary,
-    secondaryContainer = Color(0xFF331B5E),
-    onSecondaryContainer = NeonVioletSoft,
-    tertiary = WarmAmber,
-    onTertiary = ObsidianDeep,
-    tertiaryContainer = Color(0xFF4A2E08),
-    onTertiaryContainer = WarmGold,
-    background = ObsidianBg,
+    onSecondary = FrostedPearl,
+    secondaryContainer = NeonVioletSoft,
+    onSecondaryContainer = Color(0xFF4C1D95),
+    tertiary = MoltenAmber,
+    onTertiary = FrostedPearl,
+    tertiaryContainer = Color(0xFFFEF3C7),
+    onTertiaryContainer = WarmAmberDeep,
+    background = BackdropTop,
     onBackground = textColors.primary,
-    surface = ObsidianSurface,
+    surface = GlassSurfaceBase,
     onSurface = textColors.primary,
-    surfaceVariant = ObsidianElevated,
+    surfaceVariant = GlassLowerDepth,
     onSurfaceVariant = textColors.secondary,
     outline = GlassBorderSubtle,
     error = NeonRed,
-    onError = textColors.primary,
+    onError = FrostedPearl,
   )
 
 private val KronoShapes =
   Shapes(
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(18.dp),
-    large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(28.dp),
+    small = RoundedCornerShape(16.dp),
+    medium = RoundedCornerShape(24.dp),
+    large = RoundedCornerShape(28.dp),
+    extraLarge = RoundedCornerShape(32.dp),
   )
 
 @Composable

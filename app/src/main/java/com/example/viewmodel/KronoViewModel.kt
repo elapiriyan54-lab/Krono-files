@@ -1,36 +1,62 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.content.IntentSender
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.cloud.GoogleDriveSyncRepository
+import com.example.data.local.ChronoMemoryEntity
 import com.example.data.local.FavoriteTrackEntity
+import com.example.data.local.FileTagNoteEntity
+import com.example.data.local.IntentQueueEntity
 import com.example.data.local.KronoDatabase
 import com.example.data.local.KronoPreferences
+import com.example.data.local.MediaBookmarkEntity
 import com.example.data.local.NotificationEntity
 import com.example.data.local.NotificationPrefs
+import com.example.data.local.PinnedItemEntity
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.PlaylistTrackEntity
+import com.example.data.local.SafeDropEntity
 import com.example.data.local.SearchHistoryEntity
+import com.example.data.local.TrashItemEntity
 import com.example.data.local.VaultItemEntity
+import com.example.data.network.KronoWifiTransferServer
 import com.example.data.storage.KronoFileSeeder
 import com.example.data.storage.KronoStorageRepository
+import com.example.data.storage.OfflinePdfImageTools
+import com.example.data.storage.RenameNeedsConsentException
 import com.example.model.AudioTrackItem
 import com.example.model.BiometricVisualState
+import com.example.model.ChronoContextFocus
+import com.example.model.ChronoMoodMode
+import com.example.model.ChronosBucket
 import com.example.model.CleanupSizeFilter
+import com.example.model.DateFileSection
 import com.example.model.DuplicateGroup
 import com.example.model.FileCategory
+import com.example.model.FileKind
 import com.example.model.FilesViewMode
+import com.example.model.FolderAnalyzerUiState
+import com.example.model.GlanceMetadata
+import com.example.model.ImageCompressPreset
+import com.example.model.IntentActionType
 import com.example.model.KronoFileItem
 import com.example.model.NotificationCategory
 import com.example.model.NotificationSeverity
 import com.example.model.SearchDateFilter
 import com.example.model.SearchScope
 import com.example.model.SearchSizeFilter
+import com.example.model.SearchSpecialFilter
 import com.example.model.SearchTypeFilter
 import com.example.model.SortBy
 import com.example.model.StorageStats
+import com.example.model.TagPreset
+import com.example.model.VaultAutoLockDelay
+import com.example.model.WifiSharedItem
+import com.example.model.WifiTransferEvent
+import com.example.model.WifiTransferUiState
 import com.example.ui.theme.AppearancePrefs
 import com.example.ui.theme.KronoFontColorPreset
 import com.example.ui.theme.KronoFontStylePreset
@@ -42,21 +68,36 @@ import com.example.util.KronoSoundEngine
 import com.example.util.KronoStorageMonitorJobService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+
+data class PendingMediaRename(
+  val intentSender: IntentSender,
+  val item: KronoFileItem,
+  val newName: String,
+)
 
 data class ExplorerUiState(
   val currentFolderRel: String = "",
   val viewMode: FilesViewMode = FilesViewMode.FOLDER,
+  val isGridView: Boolean = false,
   val sortBy: SortBy = SortBy.DATE,
   val ascending: Boolean = false,
   val activeCategoryFilter: FileCategory? = null,
@@ -65,6 +106,8 @@ data class ExplorerUiState(
   val items: List<KronoFileItem> = emptyList(),
   val allFilesForChronos: List<KronoFileItem> = emptyList(),
   val allFolders: List<KronoFileItem> = emptyList(),
+  val chronosGrouped: List<Pair<ChronosBucket, List<KronoFileItem>>> = emptyList(),
+  val dateSections: List<DateFileSection> = emptyList(),
 )
 
 data class SearchUiState(
@@ -74,6 +117,8 @@ data class SearchUiState(
   val dateFilter: SearchDateFilter = SearchDateFilter.ANY,
   val scope: SearchScope = SearchScope.ENTIRE_STORAGE,
   val scopeFolderRel: String = "",
+  val specialFilter: SearchSpecialFilter = SearchSpecialFilter.NONE,
+  val tagFilter: String? = null,
 )
 
 data class CleanupUiState(
@@ -131,8 +176,13 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
   private val _search = MutableStateFlow(SearchUiState())
   val search: StateFlow<SearchUiState> = _search.asStateFlow()
 
+  val fileTagNotes: StateFlow<Map<String, FileTagNoteEntity>> =
+    database.fileTagNoteDao().observeAll()
+      .map { list -> list.associateBy { it.filePath } }
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
   val searchResults: StateFlow<List<KronoFileItem>> =
-    combine(_allFiles, _search) { files, s ->
+    combine(_allFiles, _search, fileTagNotes) { files, s, tags ->
       repository.searchFilesDeterministic(
         allFiles = files,
         query = s.query,
@@ -140,10 +190,31 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
         sizeFilter = s.sizeFilter,
         dateFilter = s.dateFilter,
         scopeFolderRelativePath = if (s.scope == SearchScope.CURRENT_FOLDER) s.scopeFolderRel else null,
+        specialFilter = s.specialFilter,
+        tagsByPath = tags,
+        tagFilter = s.tagFilter,
       )
     }
       .flowOn(Dispatchers.Default)
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val calendarFilesByDay: StateFlow<Map<Long, List<KronoFileItem>>> =
+    _allFiles
+      .map { files ->
+        files
+          .asSequence()
+          .filter { !it.isDirectory }
+          .sortedByDescending { it.lastModifiedMs }
+          .groupBy { FormatUtils.startOfDayMs(it.lastModifiedMs) }
+      }
+      .flowOn(Dispatchers.Default)
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+  private val _activeContextFocus = MutableStateFlow(ChronoContextFocus.GENERAL)
+  val activeContextFocus: StateFlow<ChronoContextFocus> = _activeContextFocus.asStateFlow()
+
+  private val _glanceMetadata = MutableStateFlow<GlanceMetadata?>(null)
+  val glanceMetadata: StateFlow<GlanceMetadata?> = _glanceMetadata.asStateFlow()
 
   private val _cleanup = MutableStateFlow(CleanupUiState())
   val cleanup: StateFlow<CleanupUiState> = _cleanup.asStateFlow()
@@ -160,20 +231,75 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
   private val _permissionState = MutableStateFlow(StoragePermissionUiState())
   val permissionState: StateFlow<StoragePermissionUiState> = _permissionState.asStateFlow()
 
+  private val _pendingRenameConsent = MutableSharedFlow<PendingMediaRename>(extraBufferCapacity = 2)
+  val pendingRenameConsent: SharedFlow<PendingMediaRename> = _pendingRenameConsent.asSharedFlow()
+
   private var refreshJob: Job? = null
   private var explorerJob: Job? = null
   private var cleanupJob: Job? = null
+  private var folderAnalyzerJob: Job? = null
+  private var vaultAutoLockJob: Job? = null
+  private var vaultBackgroundedAtMs: Long? = null
+  private var wifiEventIdSeq: Long = 0L
+  private var cachedFolders: List<KronoFileItem> = emptyList()
 
   private var postedLowStorageAlertThisSession = false
   private var postedDuplicateAlertThisSession = false
 
   private var cleanedSandboxDemoRows = false
 
+  private val _folderAnalyzer = MutableStateFlow(FolderAnalyzerUiState())
+  val folderAnalyzer: StateFlow<FolderAnalyzerUiState> = _folderAnalyzer.asStateFlow()
+
+  private val _wifiTransfer = MutableStateFlow(WifiTransferUiState())
+  val wifiTransfer: StateFlow<WifiTransferUiState> = _wifiTransfer.asStateFlow()
+
+  private val wifiServer by lazy {
+    val uploadsDir = resolveWritableOutputDir("Uploads")
+    KronoWifiTransferServer(
+      context = getApplication(),
+      uploadsDir = uploadsDir,
+      onEvent = { direction, fileName, sizeBytes ->
+        val seq = ++wifiEventIdSeq
+        _wifiTransfer.update { state ->
+          val nextEvents =
+            (listOf(
+              WifiTransferEvent(
+                id = seq,
+                direction = direction,
+                fileName = fileName,
+                sizeBytes = sizeBytes,
+              )
+            ) + state.events).take(50)
+          state.copy(events = nextEvents)
+        }
+      },
+      onFileUploaded = { uploadedFile ->
+        repository.notifyMediaScanner(uploadedFile.absolutePath)
+        viewModelScope.launch {
+          val item = withContext(Dispatchers.IO) { repository.toFileItem(uploadedFile) }
+          repository.logChronoMemory(item, "Received via Wi-Fi")
+          refreshAll()
+        }
+      },
+    )
+  }
+
   val userName: StateFlow<String> =
     prefs.userName.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
 
   val exitOnAuthFail: StateFlow<Boolean> =
     prefs.exitOnAuthFail.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
+  private val _pendingAutoLockOverride = MutableStateFlow<VaultAutoLockDelay?>(null)
+
+  val vaultAutoLockDelay: StateFlow<VaultAutoLockDelay> =
+    combine(
+      prefs.vaultAutoLockDelay.onStart { emit(VaultAutoLockDelay.IMMEDIATE) },
+      _pendingAutoLockOverride,
+    ) { stored, override ->
+      override ?: stored
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, VaultAutoLockDelay.IMMEDIATE)
 
   val notificationPrefs: StateFlow<NotificationPrefs> =
     prefs.notificationPrefs.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), NotificationPrefs())
@@ -197,6 +323,19 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
     database.vaultDao().observeVaultItems()
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+  val trashItems: StateFlow<List<TrashItemEntity>> =
+    database.trashDao().observeTrashItems()
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val pinnedItems: StateFlow<List<PinnedItemEntity>> =
+    database.pinnedDao().observePinnedItems()
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val pinnedPaths: StateFlow<Set<String>> =
+    database.pinnedDao().observePinnedItems()
+      .map { list -> list.map { it.absolutePath }.toSet() }
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
   val playlists: StateFlow<List<PlaylistEntity>> =
     database.playlistDao().observePlaylists()
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -207,8 +346,20 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
 
   val favoriteTrackPaths: StateFlow<Set<String>> =
     database.favoriteTrackDao().observeFavoritePaths()
-      .combine(MutableStateFlow(Unit)) { list, _ -> list.toSet() }
+      .map { it.toSet() }
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+  val intentQueue: StateFlow<List<IntentQueueEntity>> =
+    database.intentQueueDao().observeQueue()
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val chronoMemories: StateFlow<List<ChronoMemoryEntity>> =
+    database.chronoMemoryDao().observeMemories()
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+  val safeDropItems: StateFlow<List<SafeDropEntity>> =
+    database.safeDropDao().observeSafeDropItems()
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   private val _driveSyncProgress = MutableStateFlow<Pair<Boolean, String?>>(false to null)
 
@@ -309,8 +460,7 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
         if (golden != null) {
           val goldenTracks = tracksNow.filter { it.playlistId == golden.id }
           if (goldenTracks.isNotEmpty() && goldenTracks.all { it.filePath.startsWith(sandboxPrefix) }) {
-            database.playlistDao().clearTracksForPlaylist(golden.id)
-            database.playlistDao().deletePlaylist(golden.id)
+            database.playlistDao().deletePlaylistAndTracks(golden.id)
           }
         }
         database.notificationDao().observeNotifications().first()
@@ -319,12 +469,19 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
           }
           .forEach { database.notificationDao().dismissNotification(it.id) }
       }
-      val recursive = repository.listAllFilesRecursive()
-      val stats = repository.computeStorageStats(preScannedFiles = recursive)
+      val (recursive, stats, foldersNow, tracksNow) =
+        withContext(Dispatchers.IO) {
+          val files = repository.listAllFilesRecursive()
+          val computedStats = repository.computeStorageStats(preScannedFiles = files)
+          val folders = repository.listAllFoldersRecursive()
+          val tracks = repository.loadAllAudioTracks(preScannedFiles = files)
+          RefreshBundle(files, computedStats, folders, tracks)
+        }
+      cachedFolders = foldersNow
       _storageStats.value = stats
       _allFiles.value = recursive
-      _audioTracks.value = repository.loadAllAudioTracks(preScannedFiles = recursive)
-      refreshExplorerItems(preScannedFiles = recursive)
+      _audioTracks.value = tracksNow
+      refreshExplorerItems(preScannedFiles = recursive, forceFolderRescan = false)
       if (runCleanupAfter) {
         runCleanupScan(preScannedFiles = recursive)
       }
@@ -337,7 +494,7 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
         postedLowStorageAlertThisSession = true
         val msg =
           "Only ${FormatUtils.formatGbShort(stats.freeBytes)} (${(freeFraction * 100).toInt()}%) free space left on device storage."
-        database.notificationDao().insertNotification(
+        database.notificationDao().insertNotificationAndTrim(
           NotificationEntity(
             title = "Low Storage Warning",
             message = msg,
@@ -369,6 +526,9 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
       it.copy(
         currentFolderRel = folderRel,
         viewMode = mode,
+        isGridView =
+          if (categoryFilter == FileCategory.PHOTOS || categoryFilter == FileCategory.VIDEOS) true
+          else it.isGridView,
         activeCategoryFilter = categoryFilter,
         selectMode = false,
         selectedPaths = emptySet(),
@@ -394,6 +554,10 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
     refreshExplorerItems()
   }
 
+  fun toggleExplorerGridView() {
+    _explorer.update { it.copy(isGridView = !it.isGridView) }
+  }
+
   fun setExplorerSort(sortBy: SortBy) {
     _explorer.update {
       val same = it.sortBy == sortBy
@@ -416,33 +580,109 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  private fun refreshExplorerItems(preScannedFiles: List<KronoFileItem>? = null) {
+  fun selectAllExplorerItems() {
+    _explorer.update { state ->
+      val source =
+        if (state.viewMode == FilesViewMode.CHRONOS) state.allFilesForChronos
+        else state.items
+      val allPaths = source.map { it.absolutePath }.toSet()
+      state.copy(selectMode = true, selectedPaths = allPaths)
+    }
+  }
+
+  fun deselectAllExplorerItems() {
+    _explorer.update { it.copy(selectedPaths = emptySet()) }
+  }
+
+  private fun refreshExplorerItems(
+    preScannedFiles: List<KronoFileItem>? = null,
+    forceFolderRescan: Boolean = false,
+  ) {
     explorerJob?.cancel()
     explorerJob = viewModelScope.launch {
       val state = _explorer.value
-      val rawItems =
-        if (state.activeCategoryFilter != null) {
-          repository.getFilesForCategory(state.activeCategoryFilter)
-        } else {
-          repository.listDirectory(state.currentFolderRel)
+      val cachedAll = preScannedFiles ?: _allFiles.value.takeIf { it.isNotEmpty() }
+      val cachedFoldersSnapshot = cachedFolders
+      val result =
+        withContext(Dispatchers.Default) {
+          val rawItems =
+            if (state.activeCategoryFilter != null) {
+              if (cachedAll != null) {
+                when (state.activeCategoryFilter) {
+                  FileCategory.PHOTOS -> cachedAll.filter { it.kind == FileKind.IMAGE }
+                  FileCategory.VIDEOS -> cachedAll.filter { it.kind == FileKind.VIDEO }
+                  FileCategory.AUDIO -> cachedAll.filter { it.kind == FileKind.AUDIO }
+                  FileCategory.DOCUMENTS ->
+                    cachedAll.filter {
+                      it.kind in setOf(FileKind.PDF, FileKind.DOCX, FileKind.XLSX, FileKind.CODE, FileKind.TEXT)
+                    }
+                  FileCategory.DOWNLOADS ->
+                    cachedAll.filter {
+                      val lower = it.relativePath.lowercase()
+                      lower.startsWith("downloads/") || lower.startsWith("download/") || lower == "downloads" || lower == "download"
+                    }
+                  FileCategory.APKS -> cachedAll.filter { it.kind == FileKind.APK }
+                  FileCategory.ARCHIVES -> cachedAll.filter { it.kind == FileKind.ARCHIVE }
+                }
+              } else {
+                withContext(Dispatchers.IO) { repository.getFilesForCategory(state.activeCategoryFilter) }
+              }
+            } else {
+              withContext(Dispatchers.IO) { repository.listDirectory(state.currentFolderRel) }
+            }
+          val sorted = sortItems(rawItems, state.sortBy, state.ascending)
+          val allFilesForChronos =
+            if (state.activeCategoryFilter != null) {
+              rawItems
+            } else {
+              cachedAll ?: withContext(Dispatchers.IO) { repository.listAllFilesRecursive() }
+            }
+          val folders =
+            if (forceFolderRescan || cachedFoldersSnapshot.isEmpty()) {
+              withContext(Dispatchers.IO) { repository.listAllFoldersRecursive() }
+            } else {
+              cachedFoldersSnapshot
+            }
+          val chronosGrouped = repository.groupIntoChronosBuckets(allFilesForChronos)
+          val dateSource =
+            if (state.viewMode == FilesViewMode.CHRONOS) allFilesForChronos
+            else sorted
+          val dateSections = repository.groupIntoDateSections(dateSource)
+          ExplorerComputationResult(
+            items = sorted,
+            allFilesForChronos = allFilesForChronos,
+            allFolders = folders,
+            chronosGrouped = chronosGrouped,
+            dateSections = dateSections,
+          )
         }
-      val sorted = sortItems(rawItems, state.sortBy, state.ascending)
-      val allFilesForChronos =
-        if (state.activeCategoryFilter != null) {
-          rawItems
-        } else {
-          preScannedFiles ?: _allFiles.value.takeIf { it.isNotEmpty() } ?: repository.listAllFilesRecursive()
-        }
-      val folders = repository.listAllFoldersRecursive()
+      cachedFolders = result.allFolders
       _explorer.update {
         it.copy(
-          items = sorted,
-          allFilesForChronos = allFilesForChronos,
-          allFolders = folders,
+          items = result.items,
+          allFilesForChronos = result.allFilesForChronos,
+          allFolders = result.allFolders,
+          chronosGrouped = result.chronosGrouped,
+          dateSections = result.dateSections,
         )
       }
     }
   }
+
+  private data class RefreshBundle(
+    val files: List<KronoFileItem>,
+    val stats: StorageStats,
+    val folders: List<KronoFileItem>,
+    val tracks: List<AudioTrackItem>,
+  )
+
+  private data class ExplorerComputationResult(
+    val items: List<KronoFileItem>,
+    val allFilesForChronos: List<KronoFileItem>,
+    val allFolders: List<KronoFileItem>,
+    val chronosGrouped: List<Pair<ChronosBucket, List<KronoFileItem>>>,
+    val dateSections: List<DateFileSection>,
+  )
 
   private fun sortItems(items: List<KronoFileItem>, sortBy: SortBy, ascending: Boolean): List<KronoFileItem> {
     val comparator =
@@ -467,6 +707,7 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
       repository.createFolder(parentRel, name)
         .onSuccess {
           postMessage("Folder '${it.name}' created")
+          cachedFolders = emptyList()
           refreshAll()
         }
         .onFailure { postMessage(it.message ?: "Failed to create folder") }
@@ -477,18 +718,34 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       repository.renameFile(item, newName)
         .onSuccess {
+          repository.logChronoMemory(it, "Renamed from ${item.name}")
           postMessage("Renamed to ${it.name}")
+          cachedFolders = emptyList()
           refreshAll()
         }
-        .onFailure { postMessage(it.message ?: "Rename failed") }
+        .onFailure { err ->
+          if (err is RenameNeedsConsentException) {
+            _pendingRenameConsent.tryEmit(
+              PendingMediaRename(err.intentSender, err.fileItem, err.newName)
+            )
+          } else {
+            postMessage(err.message ?: "Rename failed")
+          }
+        }
     }
+  }
+
+  fun retryPendingRename(pending: PendingMediaRename) {
+    renameFile(pending.item, pending.newName)
   }
 
   fun moveFile(item: KronoFileItem, targetFolderRel: String) {
     viewModelScope.launch {
       repository.moveFile(item, targetFolderRel)
         .onSuccess {
+          repository.logChronoMemory(it, "Moved")
           postMessage("Moved ${it.name}")
+          cachedFolders = emptyList()
           refreshAll()
         }
         .onFailure { postMessage(it.message ?: "Move failed") }
@@ -499,7 +756,9 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       repository.copyFile(item, targetFolderRel)
         .onSuccess {
+          repository.logChronoMemory(it, "Copied")
           postMessage("Copied ${it.name}")
+          cachedFolders = emptyList()
           refreshAll()
         }
         .onFailure { postMessage(it.message ?: "Copy failed") }
@@ -509,9 +768,135 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
   fun deleteFiles(paths: List<String>) {
     viewModelScope.launch {
       val count = repository.deleteFiles(paths)
+      paths.forEach { runCatching { database.pinnedDao().unpinItem(it) } }
       _explorer.update { it.copy(selectMode = false, selectedPaths = emptySet()) }
       postMessage("Deleted $count item(s)")
+      cachedFolders = emptyList()
       refreshAll(runCleanupAfter = true)
+    }
+  }
+
+  fun moveToTrash(items: List<KronoFileItem>) {
+    if (items.isEmpty()) return
+    viewModelScope.launch {
+      val count = repository.moveToTrash(items)
+      _explorer.update { it.copy(selectMode = false, selectedPaths = emptySet()) }
+      if (count > 0) {
+        items.take(5).forEach { repository.logChronoMemory(it, "Moved to Trash") }
+        postMessage("Moved $count item(s) to Trash")
+        cachedFolders = emptyList()
+        refreshAll(runCleanupAfter = true)
+      } else {
+        postMessage("Unable to move selected item(s) to Trash")
+      }
+    }
+  }
+
+  fun restoreTrashItem(item: TrashItemEntity) {
+    restoreTrashItems(listOf(item))
+  }
+
+  fun restoreTrashItems(items: List<TrashItemEntity>) {
+    if (items.isEmpty()) return
+    viewModelScope.launch {
+      var restoredCount = 0
+      var lastError: String? = null
+      for (item in items) {
+        repository.restoreTrashItem(item)
+          .onSuccess {
+            restoredCount++
+            repository.logChronoMemory(it, "Restored")
+          }
+          .onFailure { lastError = it.message }
+      }
+      if (restoredCount > 0) {
+        postMessage(
+          if (restoredCount == 1) "Restored ${items.first().fileName}"
+          else "Restored $restoredCount item(s) from Trash"
+        )
+        cachedFolders = emptyList()
+        refreshAll()
+      } else {
+        postMessage(lastError ?: "Restore failed")
+      }
+    }
+  }
+
+  fun deleteTrashPermanently(item: TrashItemEntity) {
+    deleteTrashItemsPermanently(listOf(item))
+  }
+
+  fun deleteTrashItemsPermanently(items: List<TrashItemEntity>) {
+    if (items.isEmpty()) return
+    viewModelScope.launch {
+      items.forEach { repository.deleteTrashPermanently(it) }
+      postMessage(
+        if (items.size == 1) "Permanently deleted ${items.first().fileName}"
+        else "Permanently deleted ${items.size} item(s)"
+      )
+    }
+  }
+
+  fun emptyTrash() {
+    viewModelScope.launch {
+      val count = repository.emptyTrash()
+      postMessage("Emptied Trash ($count item(s) permanently deleted)")
+    }
+  }
+
+  fun togglePinItem(item: KronoFileItem) {
+    viewModelScope.launch {
+      val dao = database.pinnedDao()
+      if (dao.isPinned(item.absolutePath)) {
+        dao.unpinItem(item.absolutePath)
+        postMessage("Unpinned ${item.name}")
+      } else {
+        dao.pinItem(
+          PinnedItemEntity(
+            absolutePath = item.absolutePath,
+            name = item.name,
+            relativePath = item.relativePath,
+            isDirectory = item.isDirectory,
+            extension = item.extension,
+            sizeBytes = item.sizeBytes,
+            lastModifiedMs = item.lastModifiedMs,
+            contentUri = item.contentUri,
+          )
+        )
+        postMessage("Pinned ${item.name} to Quick Access")
+      }
+    }
+  }
+
+  fun togglePinPlaylist(playlist: PlaylistEntity, trackCount: Int) {
+    val pinPath = "playlist://${playlist.id}"
+    viewModelScope.launch {
+      val dao = database.pinnedDao()
+      if (dao.isPinned(pinPath)) {
+        dao.unpinItem(pinPath)
+        postMessage("Unpinned '${playlist.name}' from Quick Access")
+      } else {
+        dao.pinItem(
+          PinnedItemEntity(
+            absolutePath = pinPath,
+            name = playlist.name,
+            relativePath = playlist.id.toString(),
+            isDirectory = false,
+            extension = "playlist",
+            sizeBytes = trackCount.toLong().coerceAtLeast(0L),
+            lastModifiedMs = System.currentTimeMillis(),
+            contentUri = null,
+          )
+        )
+        postMessage("Pinned '${playlist.name}' to Quick Access")
+      }
+    }
+  }
+
+  fun unpinByPath(absolutePath: String) {
+    viewModelScope.launch {
+      database.pinnedDao().unpinItem(absolutePath)
+      postMessage("Unpinned from Quick Access")
     }
   }
 
@@ -520,6 +905,7 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
       val folder = _explorer.value.currentFolderRel.ifBlank { "Archives" }
       repository.compressToZip(items, zipName, folder)
         .onSuccess {
+          repository.logChronoMemory(it, "Zipped ${items.size} item(s)")
           _explorer.update { state -> state.copy(selectMode = false, selectedPaths = emptySet()) }
           postMessage("Compressed to ${it.name}")
           refreshAll()
@@ -532,6 +918,7 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       repository.extractArchive(item)
         .onSuccess {
+          repository.logChronoMemory(item, "Extracted")
           postMessage("Extracted into ${it.name}/")
           refreshAll()
         }
@@ -545,7 +932,7 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
         .onSuccess { imported ->
           val currentNotifPrefs = prefs.notificationPrefs.first()
           if (currentNotifPrefs.activityEnabled) {
-            database.notificationDao().insertNotification(
+            database.notificationDao().insertNotificationAndTrim(
               NotificationEntity(
                 title = "File Imported Offline",
                 message = "${imported.name} added to ${imported.parentRelativePath.ifBlank { "Storage" }}",
@@ -572,7 +959,7 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
     val clean = query.trim()
     if (clean.isEmpty()) return
     viewModelScope.launch {
-      database.searchHistoryDao().upsertSearch(SearchHistoryEntity(clean))
+      database.searchHistoryDao().upsertAndTrim(SearchHistoryEntity(clean))
     }
   }
 
@@ -596,6 +983,10 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
     _search.update { it.copy(scope = scope, scopeFolderRel = folderRel) }
   }
 
+  fun setSearchSpecialFilter(filter: SearchSpecialFilter) {
+    _search.update { it.copy(specialFilter = filter) }
+  }
+
   // Safe Vault Actions
   fun lockFileToVault(item: KronoFileItem) {
     lockFilesToVault(listOf(item))
@@ -609,7 +1000,16 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
       var lastError: String? = null
       for (item in validFiles) {
         repository.lockFileToVault(item)
-          .onSuccess { lockedCount++ }
+          .onSuccess {
+            lockedCount++
+            repository.logChronoMemory(item, "Locked in Vault")
+            runCatching {
+              database.pinnedDao().unpinItem(item.absolutePath)
+              database.safeDropDao().removeByPath(item.absolutePath)
+              database.intentQueueDao().deleteByFilePath(item.absolutePath)
+              database.fileTagNoteDao().deleteByPath(item.absolutePath)
+            }
+          }
           .onFailure { lastError = it.message }
       }
       _explorer.update { state -> state.copy(selectMode = false, selectedPaths = emptySet()) }
@@ -630,20 +1030,43 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun unlockVaultItem(item: VaultItemEntity) {
+    unlockVaultItems(listOf(item))
+  }
+
+  fun unlockVaultItems(items: List<VaultItemEntity>) {
+    if (items.isEmpty()) return
     viewModelScope.launch {
-      repository.unlockVaultItemToStorage(item)
-        .onSuccess {
-          postMessage("Decrypted & restored ${it.name} to storage")
-          refreshAll()
-        }
-        .onFailure { postMessage(it.message ?: "Restore failed") }
+      var restoredCount = 0
+      var lastError: String? = null
+      for (item in items) {
+        repository.unlockVaultItemToStorage(item)
+          .onSuccess { restoredCount++ }
+          .onFailure { lastError = it.message }
+      }
+      if (restoredCount > 0) {
+        postMessage(
+          if (restoredCount == 1) "Decrypted & restored ${items.first().fileName} to storage"
+          else "Decrypted & restored $restoredCount file(s) to storage"
+        )
+        refreshAll()
+      } else {
+        postMessage(lastError ?: "Restore failed")
+      }
     }
   }
 
   fun deleteVaultItem(item: VaultItemEntity) {
+    deleteVaultItems(listOf(item))
+  }
+
+  fun deleteVaultItems(items: List<VaultItemEntity>) {
+    if (items.isEmpty()) return
     viewModelScope.launch {
-      repository.deleteVaultItem(item)
-      postMessage("Removed ${item.fileName} from Safe Vault")
+      items.forEach { repository.deleteVaultItem(it) }
+      postMessage(
+        if (items.size == 1) "Removed ${items.first().fileName} from Safe Vault"
+        else "Removed ${items.size} file(s) from Safe Vault"
+      )
     }
   }
 
@@ -710,6 +1133,9 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun onBiometricSucceeded(msg: String = "Side sensor verified — Vault Unlocked") {
+    vaultAutoLockJob?.cancel()
+    vaultAutoLockJob = null
+    vaultBackgroundedAtMs = null
     _vault.update {
       it.copy(
         biometricState = BiometricVisualState.SUCCESS,
@@ -767,6 +1193,9 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun lockVaultImmediately() {
+    vaultAutoLockJob?.cancel()
+    vaultAutoLockJob = null
+    vaultBackgroundedAtMs = null
     cleanupVaultPreviewCache()
     _vault.update { state ->
       state.copy(
@@ -780,6 +1209,53 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
         failedAttempts = 0,
         exitRequestedOnAuthFail = false,
       )
+    }
+  }
+
+  fun setVaultAutoLockDelay(delayOption: VaultAutoLockDelay) {
+    _pendingAutoLockOverride.value = delayOption
+    viewModelScope.launch {
+      prefs.setVaultAutoLockDelay(delayOption)
+      if (_pendingAutoLockOverride.value == delayOption) {
+        _pendingAutoLockOverride.value = null
+      }
+      postMessage("Vault auto-lock set to ${delayOption.label}")
+    }
+  }
+
+  fun onVaultOrAppBackgrounded() {
+    if (!_vault.value.isUnlocked) return
+    val delayMs = (_pendingAutoLockOverride.value ?: vaultAutoLockDelay.value).delayMs
+    if (delayMs <= 0L) {
+      lockVaultImmediately()
+      return
+    }
+    vaultBackgroundedAtMs = System.currentTimeMillis()
+    vaultAutoLockJob?.cancel()
+    vaultAutoLockJob =
+      viewModelScope.launch {
+        delay(delayMs)
+        if (_vault.value.isUnlocked) {
+          lockVaultImmediately()
+        }
+      }
+  }
+
+  fun onVaultOrAppResumed() {
+    val bgAt = vaultBackgroundedAtMs ?: return
+    val delayMs = (_pendingAutoLockOverride.value ?: vaultAutoLockDelay.value).delayMs
+    if (!_vault.value.isUnlocked) {
+      vaultBackgroundedAtMs = null
+      vaultAutoLockJob?.cancel()
+      return
+    }
+    val elapsed = System.currentTimeMillis() - bgAt
+    if (elapsed >= delayMs) {
+      lockVaultImmediately()
+    } else {
+      vaultAutoLockJob?.cancel()
+      vaultAutoLockJob = null
+      vaultBackgroundedAtMs = null
     }
   }
 
@@ -857,6 +1333,21 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  fun selectAllCleanupForTab(tabIndex: Int) {
+    _cleanup.update { state ->
+      val tabPaths =
+        if (tabIndex == 0) {
+          state.duplicateGroups.flatMap { group ->
+            val keep = state.keptOverridePaths[group.hash] ?: group.keepFilePath
+            group.files.filter { it.absolutePath != keep }.map { it.absolutePath }
+          }
+        } else {
+          state.largeFiles.map { it.absolutePath }
+        }
+      state.copy(selectedForDeletion = state.selectedForDeletion + tabPaths)
+    }
+  }
+
   fun deselectAllCleanup() {
     _cleanup.update { it.copy(selectedForDeletion = emptySet()) }
   }
@@ -867,6 +1358,7 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       val deleted = repository.deleteFiles(paths)
       _cleanup.update { it.copy(selectedForDeletion = emptySet()) }
+      cachedFolders = emptyList()
       postMessage("Freed storage by removing $deleted selected file(s)")
       refreshAll(runCleanupAfter = true)
     }
@@ -890,7 +1382,7 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
       val currentNotifPrefs = prefs.notificationPrefs.first()
       if (!currentNotifPrefs.inactivityEnabled) return@launch
       val msg = "Playback paused during $sourceName after 30 minutes of no user interaction."
-      database.notificationDao().insertNotification(
+      database.notificationDao().insertNotificationAndTrim(
         NotificationEntity(
           title = "30-Min Playback Inactivity Alert",
           message = msg,
@@ -954,7 +1446,7 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       val cur = prefs.notificationPrefs.first()
       val msg = "Notification channel and deep-link routing are active on this device."
-      database.notificationDao().insertNotification(
+      database.notificationDao().insertNotificationAndTrim(
         NotificationEntity(
           title = "Test Alert Verified",
           message = msg,
@@ -1047,8 +1539,8 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
 
   fun deletePlaylist(playlistId: Long) {
     viewModelScope.launch {
-      database.playlistDao().clearTracksForPlaylist(playlistId)
-      database.playlistDao().deletePlaylist(playlistId)
+      database.playlistDao().deletePlaylistAndTracks(playlistId)
+      runCatching { database.pinnedDao().unpinItem("playlist://$playlistId") }
       postMessage("Playlist deleted")
     }
   }
@@ -1116,7 +1608,7 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
             }
           val currentNotifPrefs = prefs.notificationPrefs.first()
           if (currentNotifPrefs.activityEnabled) {
-            database.notificationDao().insertNotification(
+            database.notificationDao().insertNotificationAndTrim(
               NotificationEntity(
                 title = "Google Drive Incremental Sync",
                 message = summary,
@@ -1176,12 +1668,574 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch { prefs.setActionSoundsEnabled(enabled) }
   }
 
+  fun setChronoMoodMode(mode: ChronoMoodMode) {
+    viewModelScope.launch { prefs.setChronoMoodMode(mode) }
+  }
+
+  fun setContextFocus(focus: ChronoContextFocus) {
+    if (_activeContextFocus.value != focus) {
+      _activeContextFocus.value = focus
+    }
+  }
+
   fun resetAppearanceDefaults() {
     KronoSoundEngine.enabled = true
     viewModelScope.launch {
       prefs.resetAppearanceDefaults()
-      postMessage("Restored default Glass typography & sound settings")
+      postMessage("Restored default Clay typography & sound settings")
     }
+  }
+
+  // Unique Capability Actions: Glance, Chrono-Context Memory, Safe Drop Tray, Intent Queue & Timeline Bookmarks
+  fun loadGlanceMetadata(item: KronoFileItem) {
+    _glanceMetadata.value = null
+    viewModelScope.launch {
+      _glanceMetadata.value = repository.extractGlanceMetadata(item)
+    }
+  }
+
+  fun observeMemoriesForFile(path: String): Flow<List<ChronoMemoryEntity>> =
+    database.chronoMemoryDao().observeMemoriesForFile(path)
+
+  fun recordFileOpened(item: KronoFileItem) {
+    viewModelScope.launch {
+      repository.logChronoMemory(item, "Opened")
+    }
+  }
+
+  fun clearChronoMemory() {
+    viewModelScope.launch {
+      database.chronoMemoryDao().clearAll()
+      postMessage("Chrono-Context Memory cleared")
+    }
+  }
+
+  fun stageToSafeDrop(items: List<KronoFileItem>) {
+    val valid = items.filter { !it.isDirectory }
+    if (valid.isEmpty()) {
+      postMessage("Select files to stage in Safe Drop Tray")
+      return
+    }
+    viewModelScope.launch {
+      val entities =
+        valid.map { item ->
+          SafeDropEntity(
+            filePath = item.absolutePath,
+            fileName = item.name,
+            relativePath = item.relativePath,
+            parentRelativePath = item.parentRelativePath,
+            isDirectory = item.isDirectory,
+            sizeBytes = item.sizeBytes,
+            lastModifiedMs = item.lastModifiedMs,
+            extension = item.extension,
+            kindName = item.kind.name,
+            contentUri = item.contentUri,
+          )
+        }
+      database.safeDropDao().upsertAllSafeDrop(entities)
+      valid.take(3).forEach { repository.logChronoMemory(it, "Staged to Safe Drop") }
+      postMessage(
+        if (valid.size == 1) "Staged ${valid.first().name} in Safe Drop Tray"
+        else "Staged ${valid.size} file(s) in Safe Drop Tray"
+      )
+    }
+  }
+
+  fun unstageSafeDrop(filePath: String) {
+    viewModelScope.launch {
+      database.safeDropDao().removeByPath(filePath)
+    }
+  }
+
+  fun clearSafeDrop() {
+    viewModelScope.launch {
+      database.safeDropDao().clearAll()
+      postMessage("Safe Drop Tray cleared")
+    }
+  }
+
+  fun safeDropEntitiesToKronoItems(entities: List<SafeDropEntity>): List<KronoFileItem> {
+    val allByPath = _allFiles.value.associateBy { it.absolutePath }
+    return entities.map { entity ->
+      allByPath[entity.filePath]
+        ?: KronoFileItem(
+          id = entity.filePath,
+          name = entity.fileName,
+          absolutePath = entity.filePath,
+          relativePath = entity.relativePath,
+          parentRelativePath = entity.parentRelativePath,
+          isDirectory = entity.isDirectory,
+          sizeBytes = entity.sizeBytes,
+          lastModifiedMs = entity.lastModifiedMs,
+          extension = entity.extension,
+          kind = runCatching { FileKind.valueOf(entity.kindName) }.getOrDefault(FileKind.OTHER),
+          contentUri = entity.contentUri,
+        )
+    }
+  }
+
+  fun compressSafeDropToZip(items: List<SafeDropEntity>, zipName: String) {
+    if (items.isEmpty()) return
+    val kronoItems = safeDropEntitiesToKronoItems(items)
+    viewModelScope.launch {
+      val folder = _explorer.value.currentFolderRel.ifBlank { "Archives" }
+      repository.compressToZip(kronoItems, zipName, folder)
+        .onSuccess { zip ->
+          repository.logChronoMemory(zip, "Zipped from Safe Drop")
+          items.forEach { database.safeDropDao().removeByPath(it.filePath) }
+          postMessage("Created ${zip.name} from Safe Drop")
+          refreshAll()
+        }
+        .onFailure { postMessage(it.message ?: "Safe Drop ZIP failed") }
+    }
+  }
+
+  fun moveSafeDropToFolder(items: List<SafeDropEntity>, targetFolderRel: String) {
+    if (items.isEmpty()) return
+    val kronoItems = safeDropEntitiesToKronoItems(items)
+    viewModelScope.launch {
+      var moved = 0
+      kronoItems.forEach { item ->
+        repository.moveFile(item, targetFolderRel).onSuccess {
+          moved++
+          repository.logChronoMemory(it, "Moved from Safe Drop")
+          database.safeDropDao().removeByPath(item.absolutePath)
+        }
+      }
+      if (moved > 0) {
+        cachedFolders = emptyList()
+        refreshAll()
+        postMessage("Moved $moved file(s) from Safe Drop")
+      } else {
+        postMessage("Unable to move Safe Drop files")
+      }
+    }
+  }
+
+  fun enqueueIntent(
+    items: List<KronoFileItem>,
+    actionType: IntentActionType,
+    note: String = "",
+    targetFolderPath: String = "",
+  ) {
+    if (items.isEmpty()) return
+    viewModelScope.launch {
+      items.forEach { item ->
+        database.intentQueueDao().insertIntent(
+          IntentQueueEntity(
+            filePath = item.absolutePath,
+            fileName = item.name,
+            relativePath = item.relativePath,
+            isDirectory = item.isDirectory,
+            sizeBytes = item.sizeBytes,
+            actionTypeName = actionType.name,
+            note = note.trim(),
+            targetFolderPath = targetFolderPath,
+            contentUri = item.contentUri,
+          )
+        )
+        repository.logChronoMemory(item, "Queued: ${actionType.label}")
+      }
+      postMessage(
+        if (items.size == 1) "Queued ${items.first().name} for ${actionType.label}"
+        else "Queued ${items.size} item(s) for ${actionType.label}"
+      )
+    }
+  }
+
+  fun removeIntent(id: Long) {
+    viewModelScope.launch { database.intentQueueDao().deleteById(id) }
+  }
+
+  fun clearIntentQueue() {
+    viewModelScope.launch {
+      database.intentQueueDao().clearAll()
+      postMessage("Intent Queue cleared")
+    }
+  }
+
+  fun resolveKronoItemForIntent(entry: IntentQueueEntity): KronoFileItem {
+    val found = _allFiles.value.firstOrNull { it.absolutePath == entry.filePath }
+    if (found != null) return found
+    val file = File(entry.filePath)
+    return if (file.exists()) {
+      repository.toFileItem(file)
+    } else {
+      val ext = entry.fileName.substringAfterLast('.', "").lowercase()
+      KronoFileItem(
+        id = entry.filePath,
+        name = entry.fileName,
+        absolutePath = entry.filePath,
+        relativePath = entry.relativePath,
+        parentRelativePath = entry.relativePath.substringBeforeLast('/', ""),
+        isDirectory = entry.isDirectory,
+        sizeBytes = entry.sizeBytes,
+        lastModifiedMs = entry.queuedAtMs,
+        extension = ext,
+        kind = if (entry.isDirectory) FileKind.FOLDER else KronoStorageRepository.classifyExtension(ext),
+        contentUri = entry.contentUri,
+      )
+    }
+  }
+
+  fun completeIntentZip(entry: IntentQueueEntity, zipName: String) {
+    val item = resolveKronoItemForIntent(entry)
+    viewModelScope.launch {
+      val folder = _explorer.value.currentFolderRel.ifBlank { "Archives" }
+      repository.compressToZip(listOf(item), zipName, folder)
+        .onSuccess { zip ->
+          repository.logChronoMemory(zip, "Queued ZIP complete")
+          database.intentQueueDao().deleteById(entry.id)
+          postMessage("Zipped ${item.name} -> ${zip.name}")
+          refreshAll()
+        }
+        .onFailure { postMessage(it.message ?: "ZIP failed") }
+    }
+  }
+
+  fun completeIntentVault(entry: IntentQueueEntity) {
+    val item = resolveKronoItemForIntent(entry)
+    viewModelScope.launch {
+      repository.lockFileToVault(item)
+        .onSuccess {
+          repository.logChronoMemory(item, "Queued Vault lock")
+          database.intentQueueDao().deleteById(entry.id)
+          runCatching { database.fileTagNoteDao().deleteByPath(item.absolutePath) }
+          postMessage("${item.name} locked in Safe Vault")
+          refreshAll()
+        }
+        .onFailure { postMessage(it.message ?: "Vault lock failed") }
+    }
+  }
+
+  fun completeIntentDelete(entry: IntentQueueEntity) {
+    val item = resolveKronoItemForIntent(entry)
+    viewModelScope.launch {
+      val moved = repository.moveToTrash(listOf(item))
+      if (moved > 0) {
+        repository.logChronoMemory(item, "Queued Trash move")
+        database.intentQueueDao().deleteById(entry.id)
+        postMessage("Moved ${item.name} to Trash")
+        cachedFolders = emptyList()
+        refreshAll(runCleanupAfter = true)
+      } else {
+        postMessage("Unable to move ${item.name} to Trash")
+      }
+    }
+  }
+
+  fun observeBookmarksForMedia(mediaPath: String): Flow<List<MediaBookmarkEntity>> =
+    database.mediaBookmarkDao().observeBookmarksForMedia(mediaPath)
+
+  fun addMediaBookmark(
+    mediaPath: String,
+    mediaName: String,
+    isVideo: Boolean,
+    positionMs: Long,
+    label: String,
+  ) {
+    val safeLabel = label.trim().ifBlank { "Moment @ ${FormatUtils.formatDuration(positionMs)}" }
+    viewModelScope.launch {
+      database.mediaBookmarkDao().insertBookmark(
+        MediaBookmarkEntity(
+          mediaPath = mediaPath,
+          mediaName = mediaName,
+          isVideo = isVideo,
+          positionMs = positionMs.coerceAtLeast(0L),
+          label = safeLabel,
+        )
+      )
+      postMessage("Saved bookmark at ${FormatUtils.formatDuration(positionMs)}")
+    }
+  }
+
+  fun deleteMediaBookmark(id: Long) {
+    viewModelScope.launch {
+      database.mediaBookmarkDao().deleteById(id)
+    }
+  }
+
+  // Smart File Tags & Quick Sticky Notes
+  fun setSearchTagFilter(tag: String?) {
+    _search.update { it.copy(tagFilter = tag?.takeIf { t -> t.isNotBlank() }) }
+  }
+
+  fun saveFileTagNote(
+    items: List<KronoFileItem>,
+    tagLabel: String,
+    stickyNote: String,
+  ) {
+    if (items.isEmpty()) return
+    val cleanTag = tagLabel.trim()
+    val cleanNote = stickyNote.trim()
+    viewModelScope.launch {
+      if (cleanTag.isEmpty() && cleanNote.isEmpty()) {
+        items.forEach { database.fileTagNoteDao().deleteByPath(it.absolutePath) }
+        postMessage(
+          if (items.size == 1) "Cleared tag & note for ${items.first().name}"
+          else "Cleared tags & notes for ${items.size} item(s)"
+        )
+      } else {
+        val now = System.currentTimeMillis()
+        val entities =
+          items.map { item ->
+            FileTagNoteEntity(
+              filePath = item.absolutePath,
+              tagLabel = cleanTag,
+              tagColorHex = if (cleanTag.isNotEmpty()) TagPreset.colorForTag(cleanTag) else 0L,
+              stickyNote = cleanNote,
+              updatedAtMs = now,
+            )
+          }
+        database.fileTagNoteDao().upsertAll(entities)
+        items.take(3).forEach { repository.logChronoMemory(it, if (cleanTag.isNotEmpty()) "Tagged $cleanTag" else "Updated Note") }
+        postMessage(
+          if (items.size == 1) "Saved tag & note for ${items.first().name}"
+          else "Updated tags & notes for ${items.size} item(s)"
+        )
+      }
+      _explorer.update { it.copy(selectMode = false, selectedPaths = emptySet()) }
+    }
+  }
+
+  fun removeFileTagNote(filePath: String) {
+    viewModelScope.launch {
+      database.fileTagNoteDao().deleteByPath(filePath)
+      postMessage("Tag & note removed")
+    }
+  }
+
+  // Folder Size Analyzer
+  fun runFolderSizeAnalysis() {
+    folderAnalyzerJob?.cancel()
+    folderAnalyzerJob =
+      viewModelScope.launch {
+        _folderAnalyzer.update { it.copy(isScanning = true) }
+        val (total, folders) =
+          repository.analyzeFolderSizes(preScannedFiles = _allFiles.value.takeIf { it.isNotEmpty() })
+        _folderAnalyzer.value =
+          FolderAnalyzerUiState(
+            isScanning = false,
+            totalScannedBytes = total,
+            folders = folders,
+            lastScannedAtMs = System.currentTimeMillis(),
+          )
+      }
+  }
+
+  // Offline PDF & Image Tools
+  private fun resolveWritableOutputDir(preferredRel: String, itemHint: KronoFileItem? = null): File {
+    val parentFile =
+      itemHint?.absolutePath?.let { path -> File(path).parentFile }
+    if (parentFile != null && parentFile.exists() && parentFile.canWrite() && !repository.hasMediaFallbackAccess) {
+      return parentFile
+    }
+    val candidate = repository.resolveRelativeDir(preferredRel)
+    if (candidate.exists() && candidate.canWrite() && !repository.hasMediaFallbackAccess) {
+      return candidate
+    }
+    return File(repository.sandboxRootDir, preferredRel.ifBlank { "Documents" }).apply { mkdirs() }
+  }
+
+  fun createPdfFromImages(images: List<KronoFileItem>, outputName: String) {
+    val validImages = images.filter { it.kind == FileKind.IMAGE }
+    if (validImages.isEmpty()) {
+      postMessage("Select at least one image")
+      return
+    }
+    viewModelScope.launch {
+      val outDir = resolveWritableOutputDir(_explorer.value.currentFolderRel.ifBlank { "Documents" }, validImages.first())
+      OfflinePdfImageTools.imagesToSinglePdf(
+        context = getApplication(),
+        images = validImages,
+        outputDir = outDir,
+        outputBaseName = outputName,
+      ).onSuccess { outFile ->
+        repository.notifyMediaScanner(outFile.absolutePath)
+        val created = withContext(Dispatchers.IO) { repository.toFileItem(outFile) }
+        repository.logChronoMemory(created, "Images -> PDF (${validImages.size})")
+        _explorer.update { it.copy(selectMode = false, selectedPaths = emptySet()) }
+        postMessage("Created ${outFile.name}")
+        refreshAll()
+      }.onFailure { err ->
+        postMessage(err.message ?: "Failed to create PDF")
+      }
+    }
+  }
+
+  fun mergeSelectedPdfs(pdfs: List<KronoFileItem>, outputName: String) {
+    val validPdfs = pdfs.filter { it.kind == FileKind.PDF }
+    if (validPdfs.size < 2) {
+      postMessage("Select at least 2 PDF files to merge")
+      return
+    }
+    viewModelScope.launch {
+      val outDir = resolveWritableOutputDir(_explorer.value.currentFolderRel.ifBlank { "Documents" }, validPdfs.first())
+      OfflinePdfImageTools.mergePdfs(
+        context = getApplication(),
+        pdfs = validPdfs,
+        outputDir = outDir,
+        outputBaseName = outputName,
+      ).onSuccess { outFile ->
+        repository.notifyMediaScanner(outFile.absolutePath)
+        val created = withContext(Dispatchers.IO) { repository.toFileItem(outFile) }
+        repository.logChronoMemory(created, "Merged ${validPdfs.size} PDFs")
+        _explorer.update { it.copy(selectMode = false, selectedPaths = emptySet()) }
+        postMessage("Merged into ${outFile.name}")
+        refreshAll()
+      }.onFailure { err ->
+        postMessage(err.message ?: "PDF merge failed")
+      }
+    }
+  }
+
+  fun splitPdfByRange(pdf: KronoFileItem, rangeSpec: String, outputName: String) {
+    if (pdf.kind != FileKind.PDF) {
+      postMessage("Select a PDF file to split")
+      return
+    }
+    viewModelScope.launch {
+      val outDir = resolveWritableOutputDir(_explorer.value.currentFolderRel.ifBlank { "Documents" }, pdf)
+      OfflinePdfImageTools.splitPdf(
+        context = getApplication(),
+        pdf = pdf,
+        rangeSpec = rangeSpec,
+        outputDir = outDir,
+        outputBaseName = outputName.takeIf { it.isNotBlank() },
+      ).onSuccess { outFile ->
+        repository.notifyMediaScanner(outFile.absolutePath)
+        val created = withContext(Dispatchers.IO) { repository.toFileItem(outFile) }
+        repository.logChronoMemory(created, "Split PDF ($rangeSpec)")
+        postMessage("Extracted pages -> ${outFile.name}")
+        refreshAll()
+      }.onFailure { err ->
+        postMessage(err.message ?: "PDF split failed")
+      }
+    }
+  }
+
+  fun compressSelectedImages(images: List<KronoFileItem>, preset: ImageCompressPreset) {
+    val validImages = images.filter { it.kind == FileKind.IMAGE }
+    if (validImages.isEmpty()) {
+      postMessage("Select at least one image to compress")
+      return
+    }
+    viewModelScope.launch {
+      var successCount = 0
+      var lastOut: File? = null
+      var lastError: String? = null
+      val scannedPaths = mutableListOf<String>()
+      for (img in validImages) {
+        val outDir = resolveWritableOutputDir(_explorer.value.currentFolderRel.ifBlank { "Pictures" }, img)
+        OfflinePdfImageTools.compressOrResizeImage(
+          context = getApplication(),
+          image = img,
+          preset = preset,
+          outputDir = outDir,
+        ).onSuccess { outFile ->
+          successCount++
+          lastOut = outFile
+          scannedPaths += outFile.absolutePath
+          val created = withContext(Dispatchers.IO) { repository.toFileItem(outFile) }
+          repository.logChronoMemory(created, "Compressed (${preset.label})")
+        }.onFailure { err ->
+          lastError = err.message
+        }
+      }
+      if (scannedPaths.isNotEmpty()) {
+        repository.notifyMediaScanner(*scannedPaths.toTypedArray())
+      }
+      _explorer.update { it.copy(selectMode = false, selectedPaths = emptySet()) }
+      if (successCount > 0) {
+        val singleOut = lastOut
+        postMessage(
+          if (successCount == 1 && singleOut != null) "Saved ${singleOut.name}"
+          else "Compressed $successCount image(s)"
+        )
+        refreshAll()
+      } else {
+        postMessage(lastError ?: "Image compression failed")
+      }
+    }
+  }
+
+  // Local Wi-Fi File Transfer (Offline LAN / Hotspot)
+  fun startWifiTransfer() {
+    viewModelScope.launch(Dispatchers.IO) {
+      wifiServer.updateSharedItems(_wifiTransfer.value.sharedItems)
+      wifiServer.start()
+        .onSuccess { (ip, port) ->
+          val url = "http://$ip:$port"
+          val uploadsDir = resolveWritableOutputDir("Uploads")
+          _wifiTransfer.update {
+            it.copy(
+              isRunning = true,
+              serverUrl = url,
+              hostIp = ip,
+              port = port,
+              uploadsFolderRel = uploadsDir.name,
+              lastError = null,
+            )
+          }
+          postMessage("Wi-Fi Transfer live at $url")
+        }
+        .onFailure { err ->
+          _wifiTransfer.update { it.copy(lastError = err.message ?: "Unable to start Wi-Fi server") }
+          postMessage(err.message ?: "Unable to start Wi-Fi server")
+        }
+    }
+  }
+
+  fun stopWifiTransfer() {
+    wifiServer.stop()
+    _wifiTransfer.update { it.copy(isRunning = false, serverUrl = "", hostIp = "", port = 0) }
+    postMessage("Wi-Fi Transfer stopped")
+  }
+
+  fun addFilesToWifiShare(items: List<KronoFileItem>) {
+    val valid = items.filter { !it.isDirectory }
+    if (valid.isEmpty()) {
+      postMessage("Select files (non-folders) to share")
+      return
+    }
+    _wifiTransfer.update { state ->
+      val existingPaths = state.sharedItems.mapTo(HashSet()) { it.absolutePath }
+      val added =
+        valid.filter { it.absolutePath !in existingPaths }.map { item ->
+          WifiSharedItem(
+            id = item.id,
+            name = item.name,
+            absolutePath = item.absolutePath,
+            relativePath = item.relativePath.ifBlank { item.name },
+            sizeBytes = item.sizeBytes,
+            extension = item.extension,
+            contentUri = item.contentUri,
+          )
+        }
+      val next = state.sharedItems + added
+      wifiServer.updateSharedItems(next)
+      state.copy(sharedItems = next)
+    }
+    _explorer.update { it.copy(selectMode = false, selectedPaths = emptySet()) }
+    postMessage("Added ${valid.size} file(s) to Wi-Fi Share")
+  }
+
+  fun removeWifiSharedFile(filePath: String) {
+    _wifiTransfer.update { state ->
+      val next = state.sharedItems.filterNot { it.absolutePath == filePath }
+      wifiServer.updateSharedItems(next)
+      state.copy(sharedItems = next)
+    }
+  }
+
+  fun clearWifiSharedFiles() {
+    wifiServer.updateSharedItems(emptyList())
+    _wifiTransfer.update { it.copy(sharedItems = emptyList()) }
+    postMessage("Cleared shared Wi-Fi files")
+  }
+
+  fun clearWifiEvents() {
+    _wifiTransfer.update { it.copy(events = emptyList()) }
   }
 
   fun postMessage(msg: String) {
@@ -1193,4 +2247,11 @@ class KronoViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun openFileAsFileObject(path: String): File = File(path)
+
+  override fun onCleared() {
+    super.onCleared()
+    vaultAutoLockJob?.cancel()
+    folderAnalyzerJob?.cancel()
+    runCatching { wifiServer.stop() }
+  }
 }

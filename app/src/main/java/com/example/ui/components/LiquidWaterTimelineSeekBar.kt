@@ -68,12 +68,18 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.media.AudioReactiveLevels
+import com.example.ui.theme.ActiveAccentCyan
+import com.example.ui.theme.ClayRecessedWell
+import com.example.ui.theme.DeepSapphire
 import com.example.ui.theme.ElectricBlue
-import com.example.ui.theme.FrostedPearl
+import com.example.ui.theme.GlassLowerDepth
+import com.example.ui.theme.GlassShadowDeep
+import com.example.ui.theme.GlassSpecularHighlight
+import com.example.ui.theme.GlassSurfaceBase
 import com.example.ui.theme.IceCyan
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LiquidEmerald
-import com.example.ui.theme.NeonCyanSoft
+import com.example.ui.theme.PrismaticViolet
 import com.example.util.FormatUtils
 import kotlin.math.PI
 import kotlin.math.abs
@@ -82,12 +88,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Custom 3D Liquid Glass capsule timeline & seekbar with:
- * - Frosted dark glass capsule housing with double beveled specular rims & sheen drift
- * - Organic floating micro-bob + fluid emerald-to-cyan/blue water ribbon inside
- * - Vertical caustic refraction ribs & glossy water meniscus contours
- * - Real-time audio-reactive wave amplitude, ripples, and beat pulse (with calm idle wave fallback)
- * - Instant zero-lag tap & horizontal drag scrubbing for both Audio (MP3) and Video players
+ * Custom 3D Claymorphism capsule timeline & seekbar housing the fluid reactive water ribbon.
  */
 @Composable
 fun LiquidWaterTimelineSeekBar(
@@ -121,8 +122,7 @@ fun LiquidWaterTimelineSeekBar(
       else -> positionMs.coerceIn(0L, displayDurationMs)
     }
 
-  // Gentle vertical floating motion & glass sheen drift
-  val infiniteTransition = rememberInfiniteTransition(label = "liquid_capsule_float")
+  val infiniteTransition = rememberInfiniteTransition(label = "clay_capsule_float")
   val floatPhase by
     infiniteTransition.animateFloat(
       initialValue = 0f,
@@ -142,7 +142,6 @@ fun LiquidWaterTimelineSeekBar(
       label = "sheen_sweep",
     )
 
-  // Continuous 60fps fluid wave clock + smooth audio-reactive envelope
   var flowPhase by remember { mutableFloatStateOf(0f) }
   var smoothedAmp by remember { mutableFloatStateOf(0f) }
   var smoothedBeat by remember { mutableFloatStateOf(0f) }
@@ -198,7 +197,6 @@ fun LiquidWaterTimelineSeekBar(
         smoothedAmp += (targetAmp - smoothedAmp) * ampLerp
         smoothedBeat += (targetBeat - smoothedBeat) * (if (targetBeat > smoothedBeat) 0.35f else 0.14f)
 
-        // Speed up water flow subtly with active playback and beat energy
         val flowSpeed =
           if (currentIsPlaying) 2.25f + smoothedAmp * 2.15f + smoothedBeat * 1.4f
           else 0.85f
@@ -214,7 +212,7 @@ fun LiquidWaterTimelineSeekBar(
       label = "scrub_scale",
     )
 
-  val verticalFloatPx = sin(floatPhase) * 1.6f
+  val verticalFloatPx = sin(floatPhase) * 1.4f
   val wavePath = remember { Path() }
   val topMeniscusPath = remember { Path() }
   val bottomMeniscusPath = remember { Path() }
@@ -229,28 +227,17 @@ fun LiquidWaterTimelineSeekBar(
       FormatUtils.formatDuration(displayDurationMs)
     }
 
-  val mintGlowStyle = remember {
+  val timeLabelStyle = remember {
     TextStyle(
       fontFamily = JetBrainsMonoFamily,
-      fontWeight = FontWeight.SemiBold,
+      fontWeight = FontWeight.Bold,
       fontSize = 13.5.sp,
-      letterSpacing = 0.5.sp,
+      letterSpacing = 0.4.sp,
       fontFeatureSettings = "tnum",
-      shadow = Shadow(color = Color(0xEB01080C), offset = Offset(0f, 1.5f), blurRadius = 6f),
-    )
-  }
-  val cyanGlowStyle = remember {
-    TextStyle(
-      fontFamily = JetBrainsMonoFamily,
-      fontWeight = FontWeight.SemiBold,
-      fontSize = 13.5.sp,
-      letterSpacing = 0.5.sp,
-      fontFeatureSettings = "tnum",
-      shadow = Shadow(color = Color(0xEB01080C), offset = Offset(0f, 1.5f), blurRadius = 6f),
+      shadow = Shadow(color = Color.White.copy(alpha = 0.85f), offset = Offset(0f, 1f), blurRadius = 2f),
     )
   }
 
-  // Outer container holds touch stability; visual capsule floats gently inside
   Box(
     modifier =
       modifier
@@ -262,11 +249,20 @@ fun LiquidWaterTimelineSeekBar(
         .testTag("${testTagPrefix}_container"),
     contentAlignment = Alignment.Center,
   ) {
-    // Floating 3D Liquid Glass Capsule Shell
+    // 3D Inflated Claymorphism Capsule Shell
     Box(
       modifier =
         Modifier.fillMaxSize()
-          .offset { IntOffset(0, (verticalFloatPx * 0.9.dp.toPx()).roundToInt()) }
+          .offset { IntOffset(0, (verticalFloatPx * 0.8.dp.toPx()).roundToInt()) }
+          .drawBehind {
+            val corner = size.height / 2f
+            drawRoundRect(
+              color = GlassShadowDeep.copy(alpha = 0.34f),
+              topLeft = Offset(1.dp.toPx(), 4.5.dp.toPx()),
+              size = size,
+              cornerRadius = CornerRadius(corner, corner),
+            )
+          }
           .clip(RoundedCornerShape(50))
           .drawBehind {
             val w = size.width
@@ -274,32 +270,15 @@ fun LiquidWaterTimelineSeekBar(
             val corner = h / 2f
             val cornerRad = CornerRadius(corner, corner)
 
-            // Subtle ambient emerald-cyan halo behind the glass tube
+            // Soft pillowy light-clay capsule body
             drawRoundRect(
               brush =
-                Brush.horizontalGradient(
+                Brush.linearGradient(
                   colors =
                     listOf(
-                      LiquidEmerald.copy(alpha = 0.14f + smoothedBeat * 0.10f),
-                      IceCyan.copy(alpha = 0.18f + smoothedAmp * 0.10f),
-                      ElectricBlue.copy(alpha = 0.12f),
-                    )
-                ),
-              topLeft = Offset(-2.dp.toPx(), -2.dp.toPx()),
-              size = Size(w + 4.dp.toPx(), h + 4.dp.toPx()),
-              cornerRadius = CornerRadius(corner + 2.dp.toPx(), corner + 2.dp.toPx()),
-            )
-
-            // Frosted deep abyssal interior glass body (shielded against bright video scenes)
-            drawRoundRect(
-              brush =
-                Brush.verticalGradient(
-                  colors =
-                    listOf(
-                      Color(0xCC0A1E26),
-                      Color(0xC4051218),
-                      Color(0xD2030A0E),
-                      Color(0xC2091E26),
+                      GlassSpecularHighlight,
+                      GlassSurfaceBase,
+                      GlassLowerDepth,
                     )
                 ),
               topLeft = Offset.Zero,
@@ -307,7 +286,6 @@ fun LiquidWaterTimelineSeekBar(
               cornerRadius = cornerRad,
             )
 
-            // Drifting translucent upper dome specular sheen
             outerCapsulePath.reset()
             outerCapsulePath.addRoundRect(
               RoundRect(Rect(Offset.Zero, size), cornerRad)
@@ -319,100 +297,35 @@ fun LiquidWaterTimelineSeekBar(
                   Brush.radialGradient(
                     colors =
                       listOf(
-                        FrostedPearl.copy(alpha = 0.16f),
-                        NeonCyanSoft.copy(alpha = 0.06f),
+                        Color.White.copy(alpha = 0.55f),
                         Color.Transparent,
                       ),
-                    center = Offset(sheenCenterX, h * 0.12f),
+                    center = Offset(sheenCenterX, h * 0.14f),
                     radius = w * 0.45f,
                   ),
                 topLeft = Offset.Zero,
-                size = Size(w, h * 0.56f),
+                size = Size(w, h * 0.52f),
               )
 
-              // Upper liquid-glass dome curved highlight
+              // Soft recessed inner track trough behind the wave
               drawRoundRect(
-                brush =
-                  Brush.verticalGradient(
-                    colors =
-                      listOf(
-                        FrostedPearl.copy(alpha = 0.24f),
-                        Color.Transparent,
-                      ),
-                    startY = 1.dp.toPx(),
-                    endY = h * 0.36f,
-                  ),
-                topLeft = Offset(3.dp.toPx(), 1.5.dp.toPx()),
-                size = Size((w - 6.dp.toPx()).coerceAtLeast(1f), h * 0.34f),
-                cornerRadius = CornerRadius(corner, corner),
-              )
-
-              // Soft bottom internal bounce reflection
-              drawRoundRect(
-                brush =
-                  Brush.verticalGradient(
-                    colors =
-                      listOf(
-                        Color.Transparent,
-                        IceCyan.copy(alpha = 0.14f),
-                        FrostedPearl.copy(alpha = 0.18f),
-                      ),
-                    startY = h * 0.68f,
-                    endY = h,
-                  ),
-                topLeft = Offset(4.dp.toPx(), h * 0.68f),
-                size = Size((w - 8.dp.toPx()).coerceAtLeast(1f), h * 0.30f),
-                cornerRadius = CornerRadius(corner, corner),
+                color = ClayRecessedWell.copy(alpha = 0.52f),
+                topLeft = Offset(6.dp.toPx(), 6.dp.toPx()),
+                size = Size((w - 12.dp.toPx()).coerceAtLeast(1f), (h - 12.dp.toPx()).coerceAtLeast(1f)),
+                cornerRadius = CornerRadius((corner - 6.dp.toPx()).coerceAtLeast(2f), (corner - 6.dp.toPx()).coerceAtLeast(2f)),
               )
             }
 
-            // Inner dark bevel groove for 3D thick glass wall illusion
-            drawRoundRect(
-              color = Color(0x9002080C),
-              topLeft = Offset(1.8.dp.toPx(), 1.8.dp.toPx()),
-              size = Size((w - 3.6.dp.toPx()).coerceAtLeast(1f), (h - 3.6.dp.toPx()).coerceAtLeast(1f)),
-              cornerRadius = CornerRadius((corner - 1.8.dp.toPx()).coerceAtLeast(1f), (corner - 1.8.dp.toPx()).coerceAtLeast(1f)),
-              style = Stroke(width = 2.0.dp.toPx()),
-            )
-
-            // Outer thick Frosted Pearl + Ice Cyan beveled glass rim
+            // Inner clay contour rim (bottom-right depth + top-left cushion highlight)
             drawRoundRect(
               brush =
                 Brush.linearGradient(
-                  colors =
-                    listOf(
-                      FrostedPearl.copy(alpha = 0.88f),
-                      IceCyan.copy(alpha = 0.42f),
-                      FrostedPearl.copy(alpha = 0.18f),
-                      NeonCyanSoft.copy(alpha = 0.55f),
-                      FrostedPearl.copy(alpha = 0.85f),
-                    ),
-                  start = Offset(0f, 0f),
-                  end = Offset(w, h),
+                  listOf(Color.White.copy(alpha = 0.96f), GlassShadowDeep.copy(alpha = 0.24f))
                 ),
-              topLeft = Offset(0.75.dp.toPx(), 0.75.dp.toPx()),
-              size = Size((w - 1.5.dp.toPx()).coerceAtLeast(1f), (h - 1.5.dp.toPx()).coerceAtLeast(1f)),
-              cornerRadius = CornerRadius((corner - 0.75.dp.toPx()).coerceAtLeast(1f), (corner - 0.75.dp.toPx()).coerceAtLeast(1f)),
-              style = Stroke(width = 1.6.dp.toPx()),
-            )
-
-            // Crisp top-left and bottom-right glass rim flare arcs
-            drawRoundRect(
-              brush =
-                Brush.horizontalGradient(
-                  colors =
-                    listOf(
-                      FrostedPearl.copy(alpha = 0.75f),
-                      FrostedPearl.copy(alpha = 0.35f),
-                      LiquidEmerald.copy(alpha = 0.25f),
-                      IceCyan.copy(alpha = 0.45f),
-                      FrostedPearl.copy(alpha = 0.72f),
-                    )
-                ),
-              topLeft = Offset(2.5.dp.toPx(), 2.2.dp.toPx()),
-              size = Size((w - 5.dp.toPx()).coerceAtLeast(1f), (h - 4.4.dp.toPx()).coerceAtLeast(1f)),
-              cornerRadius = CornerRadius((corner - 2.2.dp.toPx()).coerceAtLeast(1f), (corner - 2.2.dp.toPx()).coerceAtLeast(1f)),
-              style = Stroke(width = 0.85.dp.toPx()),
+              topLeft = Offset(1.dp.toPx(), 1.dp.toPx()),
+              size = Size((w - 2.dp.toPx()).coerceAtLeast(1f), (h - 2.dp.toPx()).coerceAtLeast(1f)),
+              cornerRadius = CornerRadius((corner - 1.dp.toPx()).coerceAtLeast(1f), (corner - 1.dp.toPx()).coerceAtLeast(1f)),
+              style = Stroke(width = 2.dp.toPx()),
             )
           },
       contentAlignment = Alignment.Center,
@@ -422,18 +335,16 @@ fun LiquidWaterTimelineSeekBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
       ) {
-        // Left elapsed time in glowing mint-cyan tabular monospace
         Text(
           text = leftLabelText,
-          style = mintGlowStyle,
-          color = Color(0xFF7BFCD1),
+          style = timeLabelStyle,
+          color = ActiveAccentCyan,
           maxLines = 1,
           softWrap = false,
           textAlign = TextAlign.Center,
           modifier = Modifier.widthIn(min = 46.dp).testTag("${testTagPrefix}_elapsed"),
         )
 
-        // Central Fluid Water-Flow Wave Ribbon & Interactive Scrubbing Track
         Canvas(
           modifier =
             Modifier.weight(1f)
@@ -489,11 +400,10 @@ fun LiquidWaterTimelineSeekBar(
 
           val padX = 8.dp.toPx()
           val trackW = (w - padX * 2f).coerceAtLeast(1f)
-          val cy = h * 0.5f + sin(floatPhase * 1.15f) * 0.8.dp.toPx()
+          val cy = h * 0.5f + sin(floatPhase * 1.15f) * 0.7.dp.toPx()
           val progressX = padX + trackW * effectiveProgress
           val segments = 76
 
-          // Dynamic wave intensity driven by playback & real-time PCM audio levels
           val reactiveBoost = smoothedAmp * 0.72f + smoothedBeat * 0.45f
           val waveDrive = if (isPlaying) 0.34f + reactiveBoost * 0.66f else 0.18f
           val maxVerticalSwing = h * (0.16f + 0.16f * waveDrive + 0.04f * scrubScale)
@@ -514,10 +424,7 @@ fun LiquidWaterTimelineSeekBar(
             val x = padX + trackW * u
             ptsX[i] = x
 
-            // Pinched liquid droplet taper at both ends (like reference water ribbon)
             val endEnvelope = sin(u * PI).toFloat().coerceIn(0f, 1f).pow(0.68f)
-
-            // Peak modulation along track + dynamic live travel
             val localPeak =
               if (waveformPeaks.isNotEmpty()) {
                 val pIdx = (u * waveformPeaks.lastIndex).toInt().coerceIn(0, waveformPeaks.lastIndex)
@@ -526,7 +433,6 @@ fun LiquidWaterTimelineSeekBar(
                 1f
               }
 
-            // Proximity ripple bulge around current playhead
             val distToThumb = abs(u - effectiveProgress)
             val thumbRipple =
               if (distToThumb < 0.14f) {
@@ -535,7 +441,6 @@ fun LiquidWaterTimelineSeekBar(
                 0f
               }
 
-            // Multi-harmonic organic S-curve centerline
             val primaryWave = sin(u * 3.2f * PI.toFloat() - flowPhase)
             val secondaryWave = 0.52f * sin(u * 6.4f * PI.toFloat() + flowPhase * 0.78f + 0.9f)
             val microRipple =
@@ -547,7 +452,6 @@ fun LiquidWaterTimelineSeekBar(
                 endEnvelope *
                 (0.85f + 0.22f * localPeak)
 
-            // Breathing lobe thickness forming pinched nodes and glossy water bellies
             val lobeMod =
               0.46f +
                 0.54f * abs(sin(u * 2.85f * PI.toFloat() - flowPhase * 0.62f + 0.45f))
@@ -561,7 +465,6 @@ fun LiquidWaterTimelineSeekBar(
             botY[i] = (mY + halfThick).coerceIn(2.dp.toPx(), h - 2.dp.toPx())
           }
 
-          // Build closed organic water ribbon path + top/bottom/inner meniscus paths
           wavePath.moveTo(ptsX[0], midPtsY[0])
           topMeniscusPath.moveTo(ptsX[0], topY[0])
           bottomMeniscusPath.moveTo(ptsX[0], botY[0])
@@ -599,17 +502,16 @@ fun LiquidWaterTimelineSeekBar(
           }
           bottomMeniscusPath.lineTo(ptsX[segments], botY[segments])
 
-          // 1. Unplayed subtle glass water ribbon ghost across the full track
+          // Unplayed subtle pastel clay wave trace
           drawPath(
             path = wavePath,
             brush =
               Brush.horizontalGradient(
                 colors =
                   listOf(
-                    Color(0x2226E5B2),
-                    Color(0x2838BDF8),
-                    Color(0x228AC4FF),
-                    Color(0x1EE2F4FF),
+                    LiquidEmerald.copy(alpha = 0.22f),
+                    IceCyan.copy(alpha = 0.22f),
+                    PrismaticViolet.copy(alpha = 0.20f),
                   ),
                 startX = padX,
                 endX = padX + trackW,
@@ -617,185 +519,73 @@ fun LiquidWaterTimelineSeekBar(
           )
           drawPath(
             path = topMeniscusPath,
-            color = FrostedPearl.copy(alpha = 0.24f),
-            style = Stroke(width = 1.0.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
-          )
-          drawPath(
-            path = bottomMeniscusPath,
-            color = IceCyan.copy(alpha = 0.16f),
-            style = Stroke(width = 0.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            color = Color.White.copy(alpha = 0.65f),
+            style = Stroke(width = 1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
           )
 
-          // Small detached clear liquid droplet beads at left & right pinch ends (reference signature)
-          val leftDropletX = (padX - 3.5.dp.toPx()).coerceAtLeast(2.dp.toPx())
-          val rightDropletX = (padX + trackW + 3.5.dp.toPx()).coerceAtMost(w - 2.dp.toPx())
-          drawCircle(
-            brush =
-              Brush.radialGradient(
-                listOf(FrostedPearl.copy(alpha = 0.72f), LiquidEmerald.copy(alpha = 0.55f), Color.Transparent)
-              ),
-            radius = 2.4.dp.toPx(),
-            center = Offset(leftDropletX, midPtsY[0]),
-          )
-          drawCircle(
-            brush =
-              Brush.radialGradient(
-                listOf(
-                  FrostedPearl.copy(alpha = if (effectiveProgress > 0.97f) 0.95f else 0.45f),
-                  IceCyan.copy(alpha = if (effectiveProgress > 0.97f) 0.75f else 0.30f),
-                  Color.Transparent,
-                )
-              ),
-            radius = 2.5.dp.toPx(),
-            center = Offset(rightDropletX, midPtsY[segments]),
-          )
-
-          // 2. Illuminated Played Water Ribbon clipped cleanly to [0 .. progressX]
+          // Active vivid gradient clay-gel ribbon
           if (progressX > padX + 0.5f) {
             clipRect(left = 0f, top = 0f, right = progressX, bottom = h) {
-              // Soft outer luminous bloom beneath the active water ribbon
               drawPath(
                 path = wavePath,
                 brush =
                   Brush.horizontalGradient(
                     colors =
                       listOf(
-                        LiquidEmerald.copy(alpha = 0.32f + smoothedBeat * 0.18f),
-                        IceCyan.copy(alpha = 0.34f + smoothedAmp * 0.16f),
-                        ElectricBlue.copy(alpha = 0.26f),
-                      ),
-                    startX = padX,
-                    endX = padX + trackW,
-                  ),
-                style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
-              )
-
-              // Rich emerald -> aqua -> ice-cyan -> sky-blue liquid fill
-              drawPath(
-                path = wavePath,
-                brush =
-                  Brush.horizontalGradient(
-                    colors =
-                      listOf(
-                        Color(0xD414EB9F),
-                        Color(0xD82CF4CD),
-                        Color(0xDC38BDF8),
-                        Color(0xDA60B6FF),
-                        Color(0xD0B6E8FF),
+                        LiquidEmerald,
+                        IceCyan,
+                        DeepSapphire,
+                        PrismaticViolet,
                       ),
                     startX = padX,
                     endX = padX + trackW,
                   ),
               )
-
-              // Caustic vertical/diagonal light refraction ribs inside the water body
               clipPath(wavePath) {
                 val ribSpacing = 5.6.dp.toPx()
                 val ribDrift = ((flowPhase * 12f) % ribSpacing)
                 var rx = padX - ribSpacing + ribDrift
                 while (rx <= progressX + ribSpacing) {
                   val ribFrac = ((rx - padX) / trackW).coerceIn(0f, 1f)
-                  val ribAlpha = (0.14f + 0.16f * smoothedAmp + 0.10f * sin(ribFrac * 18f - flowPhase))
-                    .coerceIn(0.06f, 0.34f)
+                  val ribAlpha = (0.14f + 0.14f * smoothedAmp + 0.08f * sin(ribFrac * 18f - flowPhase))
+                    .coerceIn(0.06f, 0.30f)
                   drawLine(
-                    brush =
-                      Brush.verticalGradient(
-                        listOf(
-                          FrostedPearl.copy(alpha = ribAlpha * 1.15f),
-                          LiquidEmerald.copy(alpha = ribAlpha * 0.55f),
-                          Color.Transparent,
-                        )
-                      ),
+                    color = Color.White.copy(alpha = ribAlpha),
                     start = Offset(rx, 0f),
                     end = Offset(rx + 2.dp.toPx(), h),
-                    strokeWidth = 2.4.dp.toPx(),
+                    strokeWidth = 2.dp.toPx(),
                   )
                   rx += ribSpacing
                 }
-
-                // Bright glassy inner refraction stream
                 drawPath(
                   path = innerCausticPath,
-                  brush =
-                    Brush.horizontalGradient(
-                      colors =
-                        listOf(
-                          FrostedPearl.copy(alpha = 0.72f),
-                          NeonCyanSoft.copy(alpha = 0.65f),
-                          FrostedPearl.copy(alpha = 0.78f),
-                        ),
-                      startX = padX,
-                      endX = padX + trackW,
-                    ),
-                  style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                  color = Color.White.copy(alpha = 0.45f),
+                  style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
                 )
               }
-
-              // Crisp 3D liquid meniscus edge highlights (top + bottom)
               drawPath(
                 path = topMeniscusPath,
-                brush =
-                  Brush.horizontalGradient(
-                    colors =
-                      listOf(
-                        FrostedPearl.copy(alpha = 0.88f),
-                        NeonCyanSoft.copy(alpha = 0.92f),
-                        FrostedPearl.copy(alpha = 0.90f),
-                      ),
-                    startX = padX,
-                    endX = padX + trackW,
-                  ),
-                style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
-              )
-              drawPath(
-                path = bottomMeniscusPath,
-                brush =
-                  Brush.horizontalGradient(
-                    colors =
-                      listOf(
-                        LiquidEmerald.copy(alpha = 0.68f),
-                        IceCyan.copy(alpha = 0.78f),
-                        FrostedPearl.copy(alpha = 0.70f),
-                      ),
-                    startX = padX,
-                    endX = padX + trackW,
-                  ),
-                style = Stroke(width = 1.1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                color = Color.White.copy(alpha = 0.68f),
+                style = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
               )
             }
           }
 
-          // 3. Refractive 3D Liquid Playhead Droplet Node right on the wave spine
+          // Tactile 3D Clay Playhead Bead on wave spine
           val segIdx = (effectiveProgress * segments).toInt().coerceIn(0, segments)
           val thumbX = progressX.coerceIn(padX, padX + trackW)
           val thumbY = midPtsY[segIdx]
-          val orbRadius = (5.0.dp.toPx() + smoothedBeat * 1.4.dp.toPx() + scrubScale * 2.2.dp.toPx())
+          val orbRadius = (5.5.dp.toPx() + smoothedBeat * 1.2.dp.toPx() + scrubScale * 2.0.dp.toPx())
 
           drawCircle(
-            brush =
-              Brush.radialGradient(
-                colors =
-                  listOf(
-                    NeonCyanSoft.copy(alpha = 0.62f + scrubScale * 0.25f),
-                    LiquidEmerald.copy(alpha = 0.28f),
-                    Color.Transparent,
-                  ),
-                center = Offset(thumbX, thumbY),
-                radius = orbRadius * 2.5f,
-              ),
-            radius = orbRadius * 2.5f,
-            center = Offset(thumbX, thumbY),
+            color = GlassShadowDeep.copy(alpha = 0.42f),
+            radius = orbRadius * 1.15f,
+            center = Offset(thumbX + 1.dp.toPx(), thumbY + 2.dp.toPx()),
           )
           drawCircle(
             brush =
               Brush.radialGradient(
-                colors =
-                  listOf(
-                    FrostedPearl,
-                    NeonCyanSoft,
-                    IceCyan,
-                    Color(0xFF0A4A66),
-                  ),
+                colors = listOf(Color.White, IceCyan, DeepSapphire),
                 center = Offset(thumbX - orbRadius * 0.3f, thumbY - orbRadius * 0.3f),
                 radius = orbRadius * 1.35f,
               ),
@@ -803,14 +593,13 @@ fun LiquidWaterTimelineSeekBar(
             center = Offset(thumbX, thumbY),
           )
           drawCircle(
-            color = FrostedPearl.copy(alpha = 0.9f),
+            color = Color.White,
             radius = orbRadius,
             center = Offset(thumbX, thumbY),
-            style = Stroke(width = 1.1.dp.toPx()),
+            style = Stroke(width = 1.3.dp.toPx()),
           )
         }
 
-        // Right total / remaining duration in glowing ice-cyan tabular monospace (tap to toggle)
         Box(
           modifier =
             Modifier.widthIn(min = 48.dp)
@@ -827,8 +616,8 @@ fun LiquidWaterTimelineSeekBar(
         ) {
           Text(
             text = rightLabelText,
-            style = cyanGlowStyle,
-            color = Color(0xFF7FD9FF),
+            style = timeLabelStyle,
+            color = ActiveAccentCyan,
             maxLines = 1,
             softWrap = false,
             textAlign = TextAlign.Center,

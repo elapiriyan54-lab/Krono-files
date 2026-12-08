@@ -1,6 +1,7 @@
 package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import com.example.model.ChronoMoodMode
 
 enum class KronoFontColorPreset(
   val key: String,
@@ -12,35 +13,35 @@ enum class KronoFontColorPreset(
 ) {
   PURE_PEARL(
     key = "PURE_PEARL",
-    label = "Pure Pearl",
-    description = "Crisp white glass legibility",
-    primary = Color(0xFFFFFFFF),
-    secondary = Color(0xFFEAF5FC),
-    muted = Color(0xFFC8DCEB),
+    label = "Deep Slate",
+    description = "Crisp graphite ink on matte clay",
+    primary = Color(0xFF1E293B),
+    secondary = Color(0xFF475569),
+    muted = Color(0xFF64748B),
   ),
   ICE_CRYSTAL(
     key = "ICE_CRYSTAL",
-    label = "Ice Cyan",
-    description = "Luminous arctic cyan ink",
-    primary = Color(0xFFE8FBFF),
-    secondary = Color(0xFFAEE8FF),
-    muted = Color(0xFF7ED4FA),
+    label = "Ocean Cobalt",
+    description = "Deep cerulean-blue clay contrast",
+    primary = Color(0xFF0C4A6E),
+    secondary = Color(0xFF0369A1),
+    muted = Color(0xFF0284C7),
   ),
   EMERALD_MINT(
     key = "EMERALD_MINT",
-    label = "Emerald Mint",
-    description = "Fresh liquid mint contrast",
-    primary = Color(0xFFE9FFF7),
-    secondary = Color(0xFFAAFFE1),
-    muted = Color(0xFF76E9C0),
+    label = "Forest Emerald",
+    description = "Rich emerald-ink clarity",
+    primary = Color(0xFF064E3B),
+    secondary = Color(0xFF047857),
+    muted = Color(0xFF059669),
   ),
   WARM_GOLD(
     key = "WARM_GOLD",
-    label = "Warm Champagne",
-    description = "Soft golden pearl warmth",
-    primary = Color(0xFFFFFAED),
-    secondary = Color(0xFFFFE5A8),
-    muted = Color(0xFFF3C87B),
+    label = "Warm Espresso",
+    description = "Warm bronze-amber contrast",
+    primary = Color(0xFF451A03),
+    secondary = Color(0xFF78350F),
+    muted = Color(0xFF92400E),
   );
 
   companion object {
@@ -56,12 +57,12 @@ enum class KronoFontStylePreset(
 ) {
   CRISP_GLASS(
     key = "CRISP_GLASS",
-    label = "Crisp Glass",
+    label = "Soft Clay Sans",
     description = "Space Grotesk display + Plus Jakarta body",
   ),
   MODERN_SANS(
     key = "MODERN_SANS",
-    label = "Modern Sans",
+    label = "Modern Rounded",
     description = "Unified rounded Plus Jakarta Sans",
   ),
   GEOMETRIC_DISPLAY(
@@ -104,4 +105,5 @@ data class AppearancePrefs(
   val letterSpacing: KronoLetterSpacing = KronoLetterSpacing.BALANCED,
   val opticalTextCrispness: Boolean = true,
   val actionSoundsEnabled: Boolean = true,
+  val chronoMoodMode: ChronoMoodMode = ChronoMoodMode.AUTO,
 )

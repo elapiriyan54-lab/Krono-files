@@ -1,6 +1,6 @@
 {
   "name": "KronoFiles",
-  "description": "Futuristic glassmorphism offline file manager with Chronos Timeline, deterministic Smart Search, Biometric Safe Vault, Smart Cleanup, Retro-Futuristic Vinyl Audio Player, Glassmorphism Video Player, and Offline Document, Code & PDF Studio.",
+  "description": "100% offline Claymorphism file manager with Chronos Timeline, Calendar Date Explorer, Smart Search, Biometric Safe Vault, Smart Cleanup, Vinyl Audio & Video Players with A-B Loop, Local Wi-Fi Transfer, Folder Analyzer, and Offline PDF/Doc Studio.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

@@ -21,7 +21,7 @@ enum class KronoSoundCue(
   val label: String,
   val volume: Float,
 ) {
-  TAP(key = "tap", label = "Glass Tap", volume = 0.42f),
+  TAP(key = "tap", label = "Clay Tap", volume = 0.42f),
   PRIMARY(key = "primary", label = "Confirm Chime", volume = 0.50f),
   BACK(key = "back", label = "Soft Back", volume = 0.38f),
   DESTRUCTIVE(key = "destructive", label = "Caution Pulse", volume = 0.52f),
@@ -53,6 +53,7 @@ object KronoSoundEngine {
     if (!warmUpStarted.compareAndSet(false, true)) return
 
     ioScope.launch {
+      var createdPool: SoundPool? = null
       runCatching {
         val attrs =
           AudioAttributes.Builder()
@@ -65,6 +66,7 @@ object KronoSoundEngine {
             .setMaxStreams(6)
             .setAudioAttributes(attrs)
             .build()
+        createdPool = pool
 
         pool.setOnLoadCompleteListener { _, sampleId, status ->
           if (status == 0 && sampleId > 0) {
@@ -77,7 +79,18 @@ object KronoSoundEngine {
           val wavFile = File(soundDir, "krono_cue_${cue.key}.wav")
           val wavBytes = buildWavBytes(cue)
           if (!wavFile.exists() || wavFile.length() != wavBytes.size.toLong()) {
-            wavFile.writeBytes(wavBytes)
+            val tmpWav = File(soundDir, ".tmp_${cue.key}_${System.nanoTime()}.wav")
+            try {
+              tmpWav.writeBytes(wavBytes)
+              if (wavFile.exists()) wavFile.delete()
+              if (!tmpWav.renameTo(wavFile)) {
+                wavFile.writeBytes(wavBytes)
+                tmpWav.delete()
+              }
+            } catch (t: Throwable) {
+              runCatching { tmpWav.delete() }
+              throw t
+            }
           }
           val id = pool.load(wavFile.absolutePath, 1)
           if (id > 0) {
@@ -86,6 +99,10 @@ object KronoSoundEngine {
         }
         soundPool = pool
       }.onFailure {
+        runCatching { createdPool?.release() }
+        soundPool = null
+        soundIds.clear()
+        loadedSamples.clear()
         // Keep engine fail-safe if running in a headless/Robolectric test environment
         warmUpStarted.set(false)
       }
@@ -172,7 +189,7 @@ object KronoSoundEngine {
       val signal =
         when (cue) {
           KronoSoundCue.TAP -> {
-            // Crisp liquid-glass droplet tap: 1420Hz -> 1980Hz + subtle shimmer harmonic
+            // Crisp tactile clay tap: 1420Hz -> 1980Hz + subtle shimmer harmonic
             val freq = 1420.0 + 560.0 * t
             phase1 += 2.0 * PI * freq / SAMPLE_RATE
             phase2 += 2.0 * PI * (freq * 1.5) / SAMPLE_RATE
@@ -189,7 +206,7 @@ object KronoSoundEngine {
             (0.60 * sin(phase1) + 0.40 * sin(phase2)) * env * 0.78
           }
           KronoSoundCue.BACK -> {
-            // Smooth descending crystal blip: 760Hz -> 470Hz
+            // Smooth descending clay blip: 760Hz -> 470Hz
             val freq = 760.0 - 290.0 * t
             phase1 += 2.0 * PI * freq / SAMPLE_RATE
             val env = exp(-t * 6.0) * attack * tailFade

@@ -9,12 +9,14 @@ import android.os.Environment
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.storage.OfficeDocEngine
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.Collections
 
 enum class StudioMode {
   TEXT_CODE,
@@ -44,7 +46,15 @@ class DocStudioViewModel(application: Application) : AndroidViewModel(applicatio
   private val _state = MutableStateFlow(DocStudioUiState())
   val state: StateFlow<DocStudioUiState> = _state.asStateFlow()
 
-  private val pdfPageCache = mutableMapOf<Int, Bitmap>()
+  private val pdfPageCache: MutableMap<Int, Bitmap> =
+    Collections.synchronizedMap(
+      object : LinkedHashMap<Int, Bitmap>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Bitmap>?): Boolean = size > 8
+      }
+    )
+
+  private var originalSavedPath: String? = null
+  private var openJob: Job? = null
 
   private fun notifyMediaScanner(path: String) {
     if (path.isNotBlank() && !path.startsWith("content://")) {
@@ -84,10 +94,6 @@ class DocStudioViewModel(application: Application) : AndroidViewModel(applicatio
     val s = _state.value
     val bmp = OfficeDocEngine.renderPdfPage(getApplication(), s.filePath, s.contentUri, pageIndex)
     if (bmp != null) {
-      if (pdfPageCache.size >= 8) {
-        val evictKey = pdfPageCache.keys.firstOrNull { it != pageIndex }
-        if (evictKey != null) pdfPageCache.remove(evictKey)
-      }
       pdfPageCache[pageIndex] = bmp
     }
     return bmp
@@ -100,7 +106,8 @@ class DocStudioViewModel(application: Application) : AndroidViewModel(applicatio
     contentUri: String? = null,
     displayName: String? = null,
   ) {
-    viewModelScope.launch {
+    openJob?.cancel()
+    openJob = viewModelScope.launch {
       pdfPageCache.clear()
       _state.update {
         it.copy(
@@ -114,6 +121,7 @@ class DocStudioViewModel(application: Application) : AndroidViewModel(applicatio
       val hasLocalFile = filePath.isNotBlank() && file.exists()
       val hasUri = !contentUri.isNullOrBlank()
       if (hasLocalFile || hasUri) {
+        originalSavedPath = if (hasLocalFile && !hasUri) file.absolutePath else null
         val resolvedName =
           displayName?.takeIf { it.isNotBlank() }
             ?: file.name.ifBlank { "Document.${newExtension.ifBlank { "txt" }}" }
@@ -204,6 +212,7 @@ class DocStudioViewModel(application: Application) : AndroidViewModel(applicatio
       }
 
       // Create new offline document
+      originalSavedPath = null
       val baseRoot = resolveActiveRoot()
       val folderDir =
         if (targetFolder.isBlank()) activeDocsDir()
@@ -278,8 +287,8 @@ class DocStudioViewModel(application: Application) : AndroidViewModel(applicatio
   }
 
   fun updateFileName(newName: String) {
-    val sanitized = newName.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
-    if (sanitized.isEmpty()) return
+    val sanitized = newName.trim().replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), "_")
+    if (sanitized.isEmpty() || sanitized == "." || sanitized == "..") return
     val currentExt = _state.value.extension
     val finalName =
       if (!sanitized.contains('.') && currentExt.isNotBlank()) "$sanitized.$currentExt"
@@ -410,14 +419,36 @@ class DocStudioViewModel(application: Application) : AndroidViewModel(applicatio
               kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching {
                     targetFile.parentFile?.mkdirs()
-                    targetFile.writeText(s.textContent)
-                    true
+                    val tmpFile = File(targetFile.parentFile, ".krono_tmp_${System.nanoTime()}_${targetFile.name}")
+                    try {
+                      tmpFile.writeText(s.textContent)
+                      if (!tmpFile.renameTo(targetFile)) {
+                        tmpFile.copyTo(targetFile, overwrite = true)
+                        tmpFile.delete()
+                      }
+                      true
+                    } catch (t: Throwable) {
+                      runCatching { tmpFile.delete() }
+                      throw t
+                    }
                   }
                   .getOrDefault(false)
               }
             }
           }
         }
+      if (ok) {
+        val oldPath = originalSavedPath
+        if (!oldPath.isNullOrBlank() && oldPath != targetFile.absolutePath) {
+          kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+              val oldFile = File(oldPath)
+              if (oldFile.exists() && oldFile.isFile) oldFile.delete()
+            }
+          }
+        }
+        originalSavedPath = targetFile.absolutePath
+      }
       if (ok && s.mode != StudioMode.PDF_VIEW) {
         notifyMediaScanner(targetFile.absolutePath)
         _state.update {

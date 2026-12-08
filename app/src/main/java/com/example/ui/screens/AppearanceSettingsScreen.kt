@@ -28,11 +28,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -43,6 +42,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ui.components.ClaySwitch
 import com.example.ui.components.GlassBubbleButton
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassChip
@@ -54,7 +54,11 @@ import com.example.ui.icons.rounded.AutoAwesome
 import com.example.ui.icons.rounded.Tune
 import com.example.ui.icons.rounded.Visibility
 import com.example.ui.icons.rounded.VolumeUp
+import com.example.model.ChronoMoodMode
+import com.example.model.VaultAutoLockDelay
+import com.example.ui.icons.rounded.WbSunny
 import com.example.ui.theme.AppearancePrefs
+import com.example.ui.theme.BackdropTop
 import com.example.ui.theme.DeepSapphire
 import com.example.ui.theme.FrostedPearl
 import com.example.ui.theme.IceCyan
@@ -87,6 +91,9 @@ fun AppearanceSettingsScreen(
   onSetActionSoundsEnabled: (Boolean) -> Unit,
   onResetDefaults: () -> Unit,
   modifier: Modifier = Modifier,
+  onSelectChronoMoodMode: (ChronoMoodMode) -> Unit = {},
+  vaultAutoLockDelay: VaultAutoLockDelay = VaultAutoLockDelay.IMMEDIATE,
+  onSelectVaultAutoLockDelay: (VaultAutoLockDelay) -> Unit = {},
 ) {
   val playSound = LocalKronoSound.current
   val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -113,7 +120,7 @@ fun AppearanceSettingsScreen(
         modifier = Modifier.testTag("settings_back"),
       )
       Text(
-        text = "Glass Typography & Sound",
+        text = "Clay Typography & Sound",
         style = MaterialTheme.typography.headlineSmall,
         color = TextPrimary,
         maxLines = 1,
@@ -165,12 +172,12 @@ fun AppearanceSettingsScreen(
               )
               Column(modifier = Modifier.weight(1f)) {
                 Text(
-                  text = "Custom Glass Typography",
+                  text = "Custom Clay Typography",
                   style = MaterialTheme.typography.titleMedium,
                   color = TextPrimary,
                 )
                 Text(
-                  text = "Pure transparent glass preserved — boosts text crispness via font color, weight & style only.",
+                  text = "Soft pastel clay surfaces preserved — boosts text crispness via ink tone, weight & tracking.",
                   style = MaterialTheme.typography.bodySmall,
                   color = TextSecondary,
                 )
@@ -181,7 +188,7 @@ fun AppearanceSettingsScreen(
               title = "Enable Custom Readability Styling",
               subtitle =
                 if (prefs.customStyleEnabled) "Active: applying your custom font color, weight & spacing"
-                else "Off: using standard system glass typography",
+                else "Off: using standard Claymorphism typography",
               checked = prefs.customStyleEnabled,
               onCheckedChange = {
                 playSound(KronoSoundCue.TOGGLE)
@@ -193,7 +200,7 @@ fun AppearanceSettingsScreen(
         }
       }
 
-      // 2. Live Liquid Glass Readability Preview Card
+      // 2. Live Claymorphism Readability Preview Card
       item {
         GlassCard(
           modifier = Modifier.fillMaxWidth().testTag("settings_live_preview_card"),
@@ -211,7 +218,7 @@ fun AppearanceSettingsScreen(
               verticalAlignment = Alignment.CenterVertically,
             ) {
               LiquidGlassBadgePill(
-                text = "LIVE GLASS PREVIEW",
+                text = "LIVE CLAY PREVIEW",
                 accent = IceCyan,
                 secondaryAccent = LiquidEmerald,
                 leadingIcon = Icons.Rounded.Visibility,
@@ -219,7 +226,7 @@ fun AppearanceSettingsScreen(
               Text(
                 text =
                   if (prefs.customStyleEnabled) "${prefs.fontColorPreset.label} • ${prefs.fontStylePreset.label}"
-                  else "Baseline Glass",
+                  else "Baseline Clay",
                 style = MaterialTheme.typography.labelSmall,
                 color = TextMuted,
               )
@@ -230,7 +237,7 @@ fun AppearanceSettingsScreen(
               color = TextPrimary,
             )
             Text(
-              text = "Liquid glass remains 100% translucent while font color, crisp glyph weights, and tracking stay sharp over caustics.",
+              text = "Matte clay surfaces stay soft and airy while ink contrast, glyph weights, and tracking keep every label crisp.",
               style = MaterialTheme.typography.bodyMedium,
               color = TextSecondary,
             )
@@ -276,7 +283,7 @@ fun AppearanceSettingsScreen(
                 )
                 Text(
                   text =
-                    if (prefs.customStyleEnabled) "Select high-contrast ink over luminous glass"
+                    if (prefs.customStyleEnabled) "Select high-contrast ink over soft matte clay"
                     else "Turn on Custom Readability Styling above to apply color presets",
                   style = MaterialTheme.typography.labelSmall,
                   color = TextSecondary,
@@ -294,8 +301,8 @@ fun AppearanceSettingsScreen(
                     val selected = prefs.fontColorPreset == preset
                     GlassCard(
                       modifier = Modifier.weight(1f).testTag("font_color_${preset.key}"),
-                      cornerRadius = 16.dp,
-                      borderAccentStart = if (selected) preset.primary else FrostedPearl.copy(alpha = 0.35f),
+                      cornerRadius = 20.dp,
+                      borderAccentStart = if (selected) preset.primary else com.example.ui.theme.GlassShadowDeep.copy(alpha = 0.35f),
                       borderAccentEnd = if (selected) preset.muted else IceCyan.copy(alpha = 0.25f),
                       fillAlphaTop = if (selected) 0.34f else 0.18f,
                       fillAlphaBottom = if (selected) 0.22f else 0.10f,
@@ -315,14 +322,14 @@ fun AppearanceSettingsScreen(
                             Modifier.size(22.dp)
                               .clip(CircleShape)
                               .background(preset.primary)
-                              .border(1.5.dp, Color(0xCC061C25), CircleShape),
+                              .border(1.5.dp, Color.White, CircleShape),
                           contentAlignment = Alignment.Center,
                         ) {
                           if (selected) {
                             Icon(
                               imageVector = Icons.Rounded.Check,
                               contentDescription = null,
-                              tint = Color(0xFF04141C),
+                              tint = Color.White,
                               modifier = Modifier.size(14.dp),
                             )
                           }
@@ -398,7 +405,7 @@ fun AppearanceSettingsScreen(
 
             AppearanceSwitchRow(
               title = "High-Legibility Weight Boost",
-              subtitle = "Strengthens letter strokes one step so glass labels never look faint",
+              subtitle = "Strengthens letter strokes one step so clay labels never look faint",
               checked = prefs.boldWeightBoost,
               onCheckedChange = {
                 playSound(KronoSoundCue.TOGGLE)
@@ -410,7 +417,7 @@ fun AppearanceSettingsScreen(
 
             AppearanceSwitchRow(
               title = "Optical Edge Crispness",
-              subtitle = "Subtle micro-contour around glyphs only — leaves glass transparency 100% intact",
+              subtitle = "Subtle micro-contour around glyphs only — leaves soft matte clay surfaces 100% clean",
               checked = prefs.opticalTextCrispness,
               onCheckedChange = {
                 playSound(KronoSoundCue.TOGGLE)
@@ -521,6 +528,136 @@ fun AppearanceSettingsScreen(
                 )
               }
             }
+          }
+        }
+      }
+
+      // 6. Chrono-Adaptive Mood Mode Card
+      item {
+        GlassCard(
+          modifier = Modifier.fillMaxWidth().testTag("settings_mood_card"),
+          cornerRadius = 24.dp,
+          borderAccentStart = WarmGold.copy(alpha = 0.78f),
+          borderAccentEnd = IceCyan.copy(alpha = 0.75f),
+        ) {
+          Column(
+            modifier = Modifier.fillMaxWidth().padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+              LiquidGlassIconOrb(
+                icon = Icons.Rounded.WbSunny,
+                contentDescription = null,
+                accent = WarmGold,
+                secondaryAccent = IceCyan,
+                boxSize = 44.dp,
+                iconSize = 22.dp,
+                cornerRadius = 14.dp,
+              )
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = "Chrono-Adaptive Mood Mode",
+                  style = MaterialTheme.typography.titleMedium,
+                  color = TextPrimary,
+                )
+                Text(
+                  text = "Adapts backdrop warmth & depth subtly by time of day and active workflow.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = TextSecondary,
+                )
+              }
+            }
+
+            FlowRow(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              ChronoMoodMode.entries.forEach { mood ->
+                GlassChip(
+                  label = mood.label,
+                  selected = prefs.chronoMoodMode == mood,
+                  onClick = { onSelectChronoMoodMode(mood) },
+                  accentColor =
+                    when (mood) {
+                      ChronoMoodMode.MORNING -> WarmGold
+                      ChronoMoodMode.AFTERNOON -> LiquidEmerald
+                      ChronoMoodMode.EVENING -> WarmAmber
+                      ChronoMoodMode.NIGHT -> NeonViolet
+                      ChronoMoodMode.AUTO -> IceCyan
+                    },
+                  soundCue = KronoSoundCue.TOGGLE,
+                  modifier = Modifier.testTag("mood_mode_${mood.key}"),
+                )
+              }
+            }
+            Text(
+              text = prefs.chronoMoodMode.subtitle,
+              style = MaterialTheme.typography.labelSmall,
+              color = TextMuted,
+            )
+          }
+        }
+      }
+
+      // 7. Safe Vault Privacy Auto-Lock Delay Card
+      item {
+        GlassCard(
+          modifier = Modifier.fillMaxWidth().testTag("settings_vault_autolock_card"),
+          cornerRadius = 24.dp,
+          borderAccentStart = IceCyan.copy(alpha = 0.78f),
+          borderAccentEnd = NeonViolet.copy(alpha = 0.65f),
+        ) {
+          Column(
+            modifier = Modifier.fillMaxWidth().padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+              LiquidGlassIconOrb(
+                icon = Icons.Rounded.Lock,
+                contentDescription = null,
+                accent = IceCyan,
+                secondaryAccent = NeonViolet,
+                boxSize = 44.dp,
+                iconSize = 22.dp,
+                cornerRadius = 14.dp,
+              )
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = "Safe Vault Auto-Lock Delay",
+                  style = MaterialTheme.typography.titleMedium,
+                  color = TextPrimary,
+                )
+                Text(
+                  text = "Lock Safe Vault & wipe temporary decrypted previews when switching tabs or apps.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = TextSecondary,
+                )
+              }
+            }
+
+            FlowRow(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              VaultAutoLockDelay.entries.forEach { delayOption ->
+                GlassChip(
+                  label = delayOption.label,
+                  selected = vaultAutoLockDelay == delayOption,
+                  onClick = { onSelectVaultAutoLockDelay(delayOption) },
+                  accentColor = IceCyan,
+                  soundCue = KronoSoundCue.TOGGLE,
+                  modifier = Modifier.testTag("settings_vault_autolock_${delayOption.name.lowercase()}"),
+                )
+              }
+            }
 
             Row(
               modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
@@ -563,16 +700,10 @@ private fun AppearanceSwitchRow(
       Text(title, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
       Text(subtitle, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
     }
-    Switch(
+    ClaySwitch(
       checked = checked,
       onCheckedChange = onCheckedChange,
-      colors =
-        SwitchDefaults.colors(
-          checkedThumbColor = FrostedPearl,
-          checkedTrackColor = LiquidEmerald.copy(alpha = 0.72f),
-          uncheckedThumbColor = TextSecondary,
-          uncheckedTrackColor = DeepSapphire.copy(alpha = 0.6f),
-        ),
+      accentColor = LiquidEmerald,
     )
   }
 }
