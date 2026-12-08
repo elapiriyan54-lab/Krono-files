@@ -662,6 +662,46 @@ class KronoV2FeaturesTest {
         )
       assertFalse(wroteBlankBytes)
       assertFalse(outMp4.exists())
+
+      // Missing csd-0 on video/avc must skip MediaMuxer before start()
+      val wroteMissingCsd =
+        com.example.data.storage.KronoFileSeeder.writeMuxedMp4Safely(
+          outMp4,
+          format,
+          listOf(
+            com.example.data.storage.KronoFileSeeder.EncodedSample(
+              byteArrayOf(0x00, 0x00, 0x00, 0x01, 0x65),
+              0L,
+              android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME,
+            )
+          ),
+        )
+      assertFalse(wroteMissingCsd)
+      assertFalse(outMp4.exists())
+
+      // Missing keyframe on video track must skip MediaMuxer before start()
+      val withCsdFormat =
+        android.media.MediaFormat.createVideoFormat(android.media.MediaFormat.MIMETYPE_VIDEO_AVC, 320, 240)
+      val sps = byteArrayOf(0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1E)
+      val pps = byteArrayOf(0x00, 0x00, 0x00, 0x01, 0x68, 0xCE.toByte(), 0x3C.toByte(), 0x80.toByte())
+      com.example.data.storage.KronoFileSeeder.injectCodecConfigIfNeeded(withCsdFormat, sps + pps)
+      assertTrue(withCsdFormat.containsKey("csd-0"))
+      assertTrue(withCsdFormat.containsKey("csd-1"))
+
+      val wroteNoKeyframe =
+        com.example.data.storage.KronoFileSeeder.writeMuxedMp4Safely(
+          outMp4,
+          withCsdFormat,
+          listOf(
+            com.example.data.storage.KronoFileSeeder.EncodedSample(
+              byteArrayOf(0x00, 0x00, 0x00, 0x01, 0x41, 0x9A.toByte()),
+              0L,
+              0,
+            )
+          ),
+        )
+      assertFalse(wroteNoKeyframe)
+      assertFalse(outMp4.exists())
       assertTrue(dir.listFiles()?.isEmpty() == true)
     } finally {
       dir.deleteRecursively()

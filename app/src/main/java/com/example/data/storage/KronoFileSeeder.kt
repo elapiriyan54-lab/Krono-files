@@ -472,6 +472,7 @@ object KronoFileSeeder {
     var encoder: MediaCodec? = null
     val samples = mutableListOf<EncodedSample>()
     var encodedFormat: MediaFormat? = null
+    var codecConfigBytes: ByteArray? = null
     var lastPtsUs = -1L
 
     try {
@@ -486,7 +487,7 @@ object KronoFileSeeder {
       var idleIterations = 0
       var totalIterations = 0
 
-      while (totalIterations++ < 600 && idleIterations < 150) {
+      while (totalIterations++ < 1200 && idleIterations < 200) {
         if (!eosSent) {
           val inputIdx = encoder.dequeueInputBuffer(5_000L)
           if (inputIdx >= 0) {
@@ -495,9 +496,13 @@ object KronoFileSeeder {
               val image = runCatching { encoder.getInputImage(inputIdx) }.getOrNull()
               if (image != null) {
                 fillVisualizerYuvFrame(image, width, height, framesQueued)
-                val capacity = encoder.getInputBuffer(inputIdx)?.capacity() ?: (width * height * 3 / 2)
                 image.close()
-                encoder.queueInputBuffer(inputIdx, 0, capacity, ptsUs, 0)
+                val bufSize =
+                  runCatching { encoder.getInputBuffer(inputIdx)?.capacity() }
+                    .getOrNull()
+                    ?.takeIf { it > 0 }
+                    ?: (width * height * 3 / 2)
+                encoder.queueInputBuffer(inputIdx, 0, bufSize, ptsUs, 0)
                 framesQueued++
               } else {
                 encoder.queueInputBuffer(inputIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
@@ -524,20 +529,31 @@ object KronoFileSeeder {
             idleIterations = 0
             val outBuf = encoder.getOutputBuffer(status)
             val isConfig = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-            if (outBuf != null && !isConfig && bufferInfo.size > 0) {
+            if (outBuf != null && bufferInfo.size > 0) {
               outBuf.position(bufferInfo.offset)
               outBuf.limit(bufferInfo.offset + bufferInfo.size)
               val copy = ByteArray(bufferInfo.size)
               outBuf.get(copy)
-              val safePts = maxOf(bufferInfo.presentationTimeUs, lastPtsUs + 1L).coerceAtLeast(0L)
-              lastPtsUs = safePts
-              samples.add(
-                EncodedSample(
-                  bytes = copy,
-                  presentationTimeUs = safePts,
-                  flags = bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM.inv(),
+              if (isConfig) {
+                val existing = codecConfigBytes
+                codecConfigBytes = if (existing == null) copy else existing + copy
+              } else {
+                val safePts = maxOf(bufferInfo.presentationTimeUs, lastPtsUs + 1L).coerceAtLeast(0L)
+                lastPtsUs = safePts
+                val cleanFlags =
+                  if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) {
+                    MediaCodec.BUFFER_FLAG_KEY_FRAME
+                  } else {
+                    0
+                  }
+                samples.add(
+                  EncodedSample(
+                    bytes = copy,
+                    presentationTimeUs = safePts,
+                    flags = cleanFlags,
+                  )
                 )
-              )
+              }
             }
             val sawEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
             encoder.releaseOutputBuffer(status, false)
@@ -552,7 +568,48 @@ object KronoFileSeeder {
       }
     }
 
-    return encodedFormat to samples
+    val resolvedFormat =
+      encodedFormat ?: MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
+    injectCodecConfigIfNeeded(resolvedFormat, codecConfigBytes)
+
+    return resolvedFormat to samples
+  }
+
+  internal fun injectCodecConfigIfNeeded(format: MediaFormat, codecConfigBytes: ByteArray?) {
+    if (codecConfigBytes == null || codecConfigBytes.isEmpty()) return
+    val hasCsd0 =
+      runCatching { format.containsKey("csd-0") && (format.getByteBuffer("csd-0")?.remaining() ?: 0) > 0 }
+        .getOrDefault(false)
+    if (hasCsd0) return
+
+    // Split concatenated Annex-B NAL units into SPS (csd-0) and PPS (csd-1) when available
+    val startOffsets = mutableListOf<Int>()
+    var i = 0
+    while (i + 3 < codecConfigBytes.size) {
+      if (codecConfigBytes[i] == 0.toByte() && codecConfigBytes[i + 1] == 0.toByte()) {
+        if (codecConfigBytes[i + 2] == 1.toByte()) {
+          startOffsets.add(i)
+          i += 3
+          continue
+        } else if (i + 4 < codecConfigBytes.size &&
+          codecConfigBytes[i + 2] == 0.toByte() &&
+          codecConfigBytes[i + 3] == 1.toByte()
+        ) {
+          startOffsets.add(i)
+          i += 4
+          continue
+        }
+      }
+      i++
+    }
+    if (startOffsets.size >= 2) {
+      val sps = codecConfigBytes.copyOfRange(startOffsets[0], startOffsets[1])
+      val pps = codecConfigBytes.copyOfRange(startOffsets[1], codecConfigBytes.size)
+      format.setByteBuffer("csd-0", ByteBuffer.wrap(sps))
+      format.setByteBuffer("csd-1", ByteBuffer.wrap(pps))
+    } else {
+      format.setByteBuffer("csd-0", ByteBuffer.wrap(codecConfigBytes))
+    }
   }
 
   private fun fillVisualizerYuvFrame(
@@ -649,7 +706,30 @@ object KronoFileSeeder {
     samples: List<EncodedSample>,
   ): Boolean {
     if (samples.isEmpty()) return false
-    val validSamples = samples.filter { it.bytes.isNotEmpty() }
+    val nonEmptySamples = samples.filter { it.bytes.isNotEmpty() }
+    if (nonEmptySamples.isEmpty()) return false
+
+    val mime = runCatching { trackFormat.getString(MediaFormat.KEY_MIME) }.getOrNull().orEmpty()
+    if (mime.isBlank()) return false
+    val requiresCsd0 =
+      mime == MediaFormat.MIMETYPE_VIDEO_AVC ||
+        mime == MediaFormat.MIMETYPE_VIDEO_HEVC ||
+        mime == MediaFormat.MIMETYPE_VIDEO_MPEG4
+    if (requiresCsd0) {
+      val hasCsd0 =
+        runCatching { trackFormat.containsKey("csd-0") && (trackFormat.getByteBuffer("csd-0")?.remaining() ?: 0) > 0 }
+          .getOrDefault(false)
+      if (!hasCsd0) return false
+    }
+
+    val validSamples =
+      if (mime.startsWith("video/")) {
+        val firstKeyIdx = nonEmptySamples.indexOfFirst { (it.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0 }
+        if (firstKeyIdx < 0) return false
+        nonEmptySamples.subList(firstKeyIdx, nonEmptySamples.size)
+      } else {
+        nonEmptySamples
+      }
     if (validSamples.isEmpty()) return false
 
     val parent = outputFile.parentFile
@@ -667,14 +747,26 @@ object KronoFileSeeder {
       muxer.start()
       muxerStarted = true
       val info = MediaCodec.BufferInfo()
+      val basePts = validSamples.first().presentationTimeUs.coerceAtLeast(0L)
+      var prevPts = -1L
       for (sample in validSamples) {
-        info.set(0, sample.bytes.size, sample.presentationTimeUs.coerceAtLeast(0L), sample.flags)
+        val normalizedPts = maxOf((sample.presentationTimeUs - basePts).coerceAtLeast(0L), prevPts + 1L)
+        prevPts = normalizedPts
+        val cleanFlags =
+          if ((sample.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) {
+            MediaCodec.BUFFER_FLAG_KEY_FRAME
+          } else {
+            0
+          }
+        info.set(0, sample.bytes.size, normalizedPts, cleanFlags)
         muxer.writeSampleData(trackIndex, ByteBuffer.wrap(sample.bytes), info)
         samplesWritten++
       }
-      if (muxerStarted && samplesWritten > 0) {
-        muxer.stop()
+      if (muxerStarted) {
         muxerStarted = false
+        if (samplesWritten > 0) {
+          muxer.stop()
+        }
       }
       muxer.release()
       muxer = null
@@ -695,8 +787,11 @@ object KronoFileSeeder {
       false
     } finally {
       muxer?.let { m ->
-        if (muxerStarted && samplesWritten > 0) {
-          runCatching { m.stop() }
+        if (muxerStarted) {
+          muxerStarted = false
+          if (samplesWritten > 0) {
+            runCatching { m.stop() }
+          }
         }
         runCatching { m.release() }
       }
